@@ -1,0 +1,184 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'github.com'
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'businessName',
+        'defaultTaxRate', 'currency', 'seededSample', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'businessName',
+        'defaultTaxRate', 'currency', 'seededSample', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == userId &&
+      data.uid == request.auth.uid &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      data.displayName is string && data.displayName.size() <= 120 &&
+      data.businessName is string && data.businessName.size() <= 120 &&
+      data.defaultTaxRate is number && data.defaultTaxRate >= 0 && data.defaultTaxRate <= 100 &&
+      data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10 &&
+      data.seededSample is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(cat) {
+      return cat in [
+        'Office Supplies',
+        'Software & Cloud',
+        'Travel & Lodging',
+        'Meals & Entertainment',
+        'Equipment & Hardware',
+        'Professional Services',
+        'Marketing & Advertising',
+        'Utilities & Internet',
+        'Vehicle & Mileage',
+        'Education & Training',
+        'Other Business Expense'
+      ];
+    }
+
+    function isValidStatus(status) {
+      return status in ['verified', 'needs_review', 'non_deductible'];
+    }
+
+    function isValidConfidence(conf) {
+      return conf in ['high', 'medium', 'low', 'manual'];
+    }
+
+    function isValidReceipt(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'vendor', 'date', 'taxYear', 'month',
+        'amount', 'taxAmount', 'currency', 'category',
+        'deductiblePercent', 'deductibleAmount', 'status',
+        'paymentMethod', 'receiptNumber', 'notes',
+        'lineItemsSummary', 'ocrConfidence', 'hasLocalImage',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'vendor', 'date', 'taxYear', 'month',
+        'amount', 'taxAmount', 'currency', 'category',
+        'deductiblePercent', 'deductibleAmount', 'status',
+        'paymentMethod', 'receiptNumber', 'notes',
+        'lineItemsSummary', 'ocrConfidence', 'hasLocalImage',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.vendor is string && data.vendor.size() >= 1 && data.vendor.size() <= 140 &&
+      data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      data.taxYear is int && data.taxYear >= 2000 && data.taxYear <= 2100 &&
+      data.month is int && data.month >= 1 && data.month <= 12 &&
+      data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
+      data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 10000000 &&
+      data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10 &&
+      data.category is string && data.category.size() <= 60 && isValidCategory(data.category) &&
+      data.deductiblePercent is int && data.deductiblePercent >= 0 && data.deductiblePercent <= 100 &&
+      data.deductibleAmount is number && data.deductibleAmount >= 0 && data.deductibleAmount <= 10000000 &&
+      data.status is string && data.status.size() <= 24 && isValidStatus(data.status) &&
+      data.paymentMethod is string && data.paymentMethod.size() <= 50 &&
+      data.receiptNumber is string && data.receiptNumber.size() <= 60 &&
+      data.notes is string && data.notes.size() <= 500 &&
+      data.lineItemsSummary is string && data.lineItemsSummary.size() <= 400 &&
+      data.ocrConfidence is string && data.ocrConfidence.size() <= 16 && isValidConfidence(data.ocrConfidence) &&
+      data.hasLocalImage is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      // Strict PII Isolation: only the verified owner can read their own profile; listing is denied
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'businessName', 'defaultTaxRate', 'currency', 'seededSample', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /receipts/{receiptId} {
+        allow get: if isValidId(userId) && isValidId(receiptId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+          isValidId(receiptId) &&
+          isOwner(userId) &&
+          isValidReceipt(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) &&
+          isValidId(receiptId) &&
+          isOwner(userId) &&
+          isValidReceipt(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action: Edit receipt details, categorization, or verification status
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'vendor', 'date', 'taxYear', 'month', 'amount', 'taxAmount',
+              'currency', 'category', 'deductiblePercent', 'deductibleAmount',
+              'status', 'paymentMethod', 'receiptNumber', 'notes',
+              'lineItemsSummary', 'ocrConfidence', 'hasLocalImage', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(receiptId) && isOwner(userId);
+      }
+    }
+  }
+}

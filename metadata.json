@@ -1,0 +1,6 @@
+{
+  "name": "ClearLedger",
+  "description": "Track and categorize tax-deductible receipts with automated OCR scanning, monthly expense summaries, cloud backup, and tax report exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

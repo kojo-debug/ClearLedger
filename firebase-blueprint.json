@@ -1,0 +1,220 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account and tax calculation preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User email address.",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name or business entity name.",
+          "maxLength": 120
+        },
+        "businessName": {
+          "type": "string",
+          "description": "Optional business or sole proprietorship name for tax reports.",
+          "maxLength": 120
+        },
+        "defaultTaxRate": {
+          "type": "number",
+          "description": "Estimated effective marginal tax rate percentage (0-100)."
+        },
+        "currency": {
+          "type": "string",
+          "description": "ISO 4217 currency code.",
+          "maxLength": 10
+        },
+        "seededSample": {
+          "type": "boolean",
+          "description": "Whether sample receipts have been loaded for this user."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "businessName",
+        "defaultTaxRate",
+        "currency",
+        "seededSample",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Receipt": {
+      "title": "Receipt",
+      "description": "A tracked expense receipt categorized for tax deductions.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the receipt owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vendor": {
+          "type": "string",
+          "description": "Merchant or vendor name.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "date": {
+          "type": "string",
+          "description": "Receipt transaction date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "taxYear": {
+          "type": "integer",
+          "description": "Four-digit tax year."
+        },
+        "month": {
+          "type": "integer",
+          "description": "Month number (1-12)."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Total receipt amount."
+        },
+        "taxAmount": {
+          "type": "number",
+          "description": "Sales tax or VAT included on the receipt."
+        },
+        "currency": {
+          "type": "string",
+          "description": "ISO 4217 currency code.",
+          "maxLength": 10
+        },
+        "category": {
+          "type": "string",
+          "description": "Tax deduction category.",
+          "enum": [
+            "Office Supplies",
+            "Software & Cloud",
+            "Travel & Lodging",
+            "Meals & Entertainment",
+            "Equipment & Hardware",
+            "Professional Services",
+            "Marketing & Advertising",
+            "Utilities & Internet",
+            "Vehicle & Mileage",
+            "Education & Training",
+            "Other Business Expense"
+          ],
+          "maxLength": 60
+        },
+        "deductiblePercent": {
+          "type": "integer",
+          "description": "Percentage of the expense eligible for tax deduction (0-100)."
+        },
+        "deductibleAmount": {
+          "type": "number",
+          "description": "Calculated deductible dollar amount."
+        },
+        "status": {
+          "type": "string",
+          "description": "Verification status of the receipt.",
+          "enum": ["verified", "needs_review", "non_deductible"],
+          "maxLength": 24
+        },
+        "paymentMethod": {
+          "type": "string",
+          "description": "Payment card or method used.",
+          "maxLength": 50
+        },
+        "receiptNumber": {
+          "type": "string",
+          "description": "Invoice or receipt reference number.",
+          "maxLength": 60
+        },
+        "notes": {
+          "type": "string",
+          "description": "Business purpose or tax justification notes.",
+          "maxLength": 500
+        },
+        "lineItemsSummary": {
+          "type": "string",
+          "description": "Concise summary of extracted line items.",
+          "maxLength": 400
+        },
+        "ocrConfidence": {
+          "type": "string",
+          "description": "OCR extraction confidence or manual entry indicator.",
+          "enum": ["high", "medium", "low", "manual"],
+          "maxLength": 16
+        },
+        "hasLocalImage": {
+          "type": "boolean",
+          "description": "Whether a local receipt photo preview is stored in browser IndexedDB."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when receipt was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when receipt was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "vendor",
+        "date",
+        "taxYear",
+        "month",
+        "amount",
+        "taxAmount",
+        "currency",
+        "category",
+        "deductiblePercent",
+        "deductibleAmount",
+        "status",
+        "paymentMethod",
+        "receiptNumber",
+        "notes",
+        "lineItemsSummary",
+        "ocrConfidence",
+        "hasLocalImage",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user tax profile and settings."
+    },
+    "/users/{userId}/receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/Receipt" },
+      "description": "User-owned receipt documents categorized for tax deductions."
+    }
+  }
+}
