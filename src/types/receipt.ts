@@ -1,3 +1,10 @@
+import {
+  coerceEquipmentTreatment,
+  equipmentFirstYearPercent,
+  guessVehicleCostType,
+  usesBusinessUsePercent,
+} from '../lib/taxRules';
+
 export const TAX_CATEGORIES = [
   'Marketing & Advertising',
   'Vehicle & Mileage',
@@ -27,7 +34,8 @@ export type TaxCategory = (typeof TAX_CATEGORIES)[number];
 
 export type ReceiptStatus = 'verified' | 'needs_review' | 'non_deductible';
 export type OcrConfidence = 'high' | 'medium' | 'low' | 'manual';
-export type EquipmentTreatment = 'none' | 'de_minimis' | 'depreciate';
+export type EquipmentTreatment = 'none' | 'de_minimis' | 'section_179' | 'bonus' | 'depreciate';
+export type VehicleCostType = 'operating' | 'parking_tolls';
 export type VehicleDeductionMethod = 'unset' | 'mileage' | 'actual';
 
 export interface CategoryMeta {
@@ -51,7 +59,7 @@ export const CATEGORY_META: Record<TaxCategory, CategoryMeta> = {
     taxLineCode: 'Schedule C · Line 9',
     taxLineNumber: '9',
     defaultDeductiblePercent: 100,
-    guidance: 'Standard IRS mileage or actual fuel, parking, tolls, and upkeep (times business-use %).',
+    guidance: 'Standard mileage rate (plus parking and tolls) or actual fuel, repairs and insurance times business-use %. Never both.',
   },
   'Commissions & Fees': {
     name: 'Commissions & Fees',
@@ -72,7 +80,7 @@ export const CATEGORY_META: Record<TaxCategory, CategoryMeta> = {
     taxLineCode: 'Schedule C · Line 13',
     taxLineNumber: '13',
     defaultDeductiblePercent: 100,
-    guidance: 'Computers, monitors, cameras, and work gear (flag > $2,500 for de minimis vs. depreciation).',
+    guidance: 'Computers, monitors, cameras, and work gear. $2,500 or less can be expensed (de minimis, line 22); above that use Section 179, bonus or regular depreciation.',
   },
   'Business Insurance': {
     name: 'Business Insurance',
@@ -227,6 +235,8 @@ export interface Receipt {
   amount: number;
   taxAmount: number;
   tipAmount: number;
+  /** True when the printed/written total already includes the tip. */
+  tipIncludedInTotal?: boolean;
   currency: string;
   exchangeRate: number;
   homeCurrency: string;
@@ -243,6 +253,7 @@ export interface Receipt {
   contractorName: string;
   equipmentTreatment: EquipmentTreatment;
   inServiceDate: string;
+  vehicleCostType?: VehicleCostType;
   notes: string;
   lineItemsSummary: string;
   ocrConfidence: OcrConfidence;
@@ -261,6 +272,7 @@ export interface ReceiptFormValues {
   amount: number;
   taxAmount: number;
   tipAmount?: number;
+  tipIncludedInTotal?: boolean;
   currency: string;
   exchangeRate?: number;
   homeCurrency?: string;
@@ -275,6 +287,7 @@ export interface ReceiptFormValues {
   contractorName?: string;
   equipmentTreatment?: EquipmentTreatment;
   inServiceDate?: string;
+  vehicleCostType?: VehicleCostType;
   notes: string;
   lineItemsSummary: string;
   ocrConfidence: OcrConfidence;
@@ -405,7 +418,10 @@ export function sanitizeReceiptPayload(
       : Number.isFinite(rawRate) && rawRate > 0 && rawRate <= 10000
         ? Math.round(rawRate * 10000) / 10000
         : 1;
-  const convertedAmount = Math.round(amount * exchangeRate * 100) / 100;
+  // A tip written on after the total was printed is part of what was paid, so it is deductible too.
+  const tipIncludedInTotal = form.tipIncludedInTotal !== false;
+  const paidAmount = tipIncludedInTotal ? amount : amount + tipAmount;
+  const convertedAmount = Math.round(paidAmount * exchangeRate * 100) / 100;
 
   const category = normalizeTaxCategory(form.category);
 
@@ -418,21 +434,37 @@ export function sanitizeReceiptPayload(
     Math.min(100, Math.round(Number(form.businessUsePercent ?? 100) || 0))
   );
 
-  const deductiblePercent =
-    status === 'non_deductible' || category === 'Entertainment'
-      ? 0
-      : Math.max(0, Math.min(100, Math.round(Number(form.deductiblePercent) || 0)));
+  // Equipment treatment must be legal for the item's cost: de minimis never applies above $2,500.
+  const equipmentTreatment: EquipmentTreatment =
+    category === 'Equipment & Hardware'
+      ? coerceEquipmentTreatment(form.equipmentTreatment, convertedAmount)
+      : 'none';
+
+  let deductiblePercent: number;
+  if (status === 'non_deductible' || category === 'Entertainment') {
+    deductiblePercent = 0;
+  } else if (category === 'Equipment & Hardware') {
+    deductiblePercent = Math.round(
+      businessUsePercent * (equipmentFirstYearPercent(equipmentTreatment) / 100)
+    );
+  } else if (usesBusinessUsePercent(category)) {
+    deductiblePercent = businessUsePercent;
+  } else {
+    deductiblePercent = Math.max(0, Math.min(100, Math.round(Number(form.deductiblePercent) || 0)));
+  }
 
   const deductibleAmount = Math.round(convertedAmount * (deductiblePercent / 100) * 100) / 100;
+
+  const vehicleCostType: VehicleCostType | undefined =
+    category === 'Vehicle & Mileage'
+      ? form.vehicleCostType === 'parking_tolls' || form.vehicleCostType === 'operating'
+        ? form.vehicleCostType
+        : guessVehicleCostType(form.vendor || '', form.lineItemsSummary || '', form.notes || '')
+      : undefined;
 
   const ocrConfidence: OcrConfidence = ['high', 'medium', 'low', 'manual'].includes(form.ocrConfidence)
     ? form.ocrConfidence
     : 'manual';
-
-  const equipmentTreatment: EquipmentTreatment =
-    form.equipmentTreatment === 'de_minimis' || form.equipmentTreatment === 'depreciate'
-      ? form.equipmentTreatment
-      : 'none';
 
   const inServiceDate =
     form.inServiceDate && DATE_PATTERN.test(form.inServiceDate) ? form.inServiceDate : '';
@@ -460,6 +492,7 @@ export function sanitizeReceiptPayload(
     amount,
     taxAmount,
     tipAmount,
+    tipIncludedInTotal,
     currency,
     exchangeRate,
     homeCurrency,
@@ -476,6 +509,7 @@ export function sanitizeReceiptPayload(
     contractorName,
     equipmentTreatment,
     inServiceDate,
+    ...(vehicleCostType ? { vehicleCostType } : {}),
     notes: (form.notes || '').trim().slice(0, 500),
     lineItemsSummary: (form.lineItemsSummary || '').trim().slice(0, 400),
     ocrConfidence,

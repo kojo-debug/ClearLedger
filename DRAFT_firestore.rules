@@ -49,7 +49,28 @@ service cloud.firestore {
     }
 
     function isValidEquipmentTreatment(t) {
-      return t in ['none', 'de_minimis', 'depreciate'];
+      return t in ['none', 'de_minimis', 'section_179', 'bonus', 'depreciate'];
+    }
+
+    function isValidVehicleCostType(t) {
+      return t in ['operating', 'parking_tolls'];
+    }
+
+    // "YYYY-MM" for the request time (UTC), matching the server's usage month.
+    function currentUsageMonth() {
+      return string(request.time.year()) + '-' +
+        ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'][request.time.month() - 1];
+    }
+
+    // The OCR counter can only move forward within a month. A new month may start from any count.
+    function isForwardOnlyUsageUpdate() {
+      return incoming().ocrUsageMonth == currentUsageMonth() &&
+        incoming().ocrScansThisMonth is int &&
+        (
+          !('ocrUsageMonth' in existing()) ||
+          existing().ocrUsageMonth != incoming().ocrUsageMonth ||
+          incoming().ocrScansThisMonth >= existing().ocrScansThisMonth
+        );
     }
 
     // --- Entity Validation Blueprints ---
@@ -138,12 +159,12 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'ownerId', 'vendor', 'date', 'taxYear', 'month',
-        'amount', 'taxAmount', 'tipAmount', 'currency',
+        'amount', 'taxAmount', 'tipAmount', 'tipIncludedInTotal', 'currency',
         'exchangeRate', 'homeCurrency', 'convertedAmount',
         'category', 'deductiblePercent', 'deductibleAmount', 'businessUsePercent',
         'status', 'paymentMethod', 'receiptNumber',
         'businessPurpose', 'mealAttendees', 'contractorName',
-        'equipmentTreatment', 'inServiceDate',
+        'equipmentTreatment', 'inServiceDate', 'vehicleCostType',
         'notes', 'lineItemsSummary', 'ocrConfidence',
         'hasLocalImage', 'cloudImageUrl', 'cloudImagePath', 'cloudImageSynced',
         'isSample', 'createdAt', 'updatedAt'
@@ -158,6 +179,8 @@ service cloud.firestore {
       data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
       data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 10000000 &&
       (!('tipAmount' in data) || (data.tipAmount is number && data.tipAmount >= 0 && data.tipAmount <= 10000000)) &&
+      (!('tipIncludedInTotal' in data) || data.tipIncludedInTotal is bool) &&
+      (!('vehicleCostType' in data) || (data.vehicleCostType is string && isValidVehicleCostType(data.vehicleCostType))) &&
       data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10 &&
       (!('exchangeRate' in data) || (data.exchangeRate is number && data.exchangeRate > 0 && data.exchangeRate <= 10000)) &&
       (!('homeCurrency' in data) || (data.homeCurrency is string && data.homeCurrency.size() >= 1 && data.homeCurrency.size() <= 10)) &&
@@ -223,9 +246,16 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
 
+      // Plan and Stripe fields are set by Stripe on the server, never by the browser.
       allow create: if isValidId(userId) &&
         isOwner(userId) &&
         isValidUserProfile(incoming(), userId) &&
+        (!('planTier' in incoming()) || incoming().planTier == 'starter') &&
+        !('billingCycle' in incoming() && incoming().billingCycle != 'monthly') &&
+        !('stripeCustomerId' in incoming()) &&
+        !('stripeSubscriptionId' in incoming()) &&
+        !('subscriptionStatus' in incoming()) &&
+        (!('ocrScansThisMonth' in incoming()) || incoming().ocrScansThisMonth == 0) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -242,12 +272,13 @@ service cloud.firestore {
             'vehicleDeductionMethod', 'vehicleBusinessUsePercent', 'homeOfficeBusinessUsePercent',
             'updatedAt'
           ]) ||
-          // Action: Update subscription plan, Stripe metadata, or monthly OCR scan usage counter
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'planTier', 'billingCycle', 'ocrScansThisMonth', 'ocrUsageMonth',
-            'stripeCustomerId', 'stripeSubscriptionId', 'subscriptionStatus',
-            'updatedAt'
-          ])
+          // Action: Record an AI scan (forward-only counter). Plan fields are not writable here.
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ocrScansThisMonth', 'ocrUsageMonth', 'updatedAt'
+            ]) &&
+            isForwardOnlyUsageUpdate()
+          )
         );
 
       allow delete: if false;
@@ -275,12 +306,12 @@ service cloud.firestore {
             // Action: Edit receipt details, CPA fields, cloud backup, or verification status
             incoming().diff(existing()).affectedKeys().hasOnly([
               'vendor', 'date', 'taxYear', 'month',
-              'amount', 'taxAmount', 'tipAmount', 'currency',
+              'amount', 'taxAmount', 'tipAmount', 'tipIncludedInTotal', 'currency',
               'exchangeRate', 'homeCurrency', 'convertedAmount',
               'category', 'deductiblePercent', 'deductibleAmount', 'businessUsePercent',
               'status', 'paymentMethod', 'receiptNumber',
               'businessPurpose', 'mealAttendees', 'contractorName',
-              'equipmentTreatment', 'inServiceDate',
+              'equipmentTreatment', 'inServiceDate', 'vehicleCostType',
               'notes', 'lineItemsSummary', 'ocrConfidence',
               'hasLocalImage', 'cloudImageUrl', 'cloudImagePath', 'cloudImageSynced',
               'isSample', 'updatedAt'

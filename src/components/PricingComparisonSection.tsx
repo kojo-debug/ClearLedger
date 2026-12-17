@@ -229,7 +229,13 @@ export function PricingComparisonSection({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className={`text-sm font-semibold ${row.isKepThat ? 'text-emerald-500' : headingText}`}>
-                    {row.name}
+                    {row.sourceUrl ? (
+                      <a href={row.sourceUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+                        {row.name}
+                      </a>
+                    ) : (
+                      row.name
+                    )}
                   </div>
                   <div className={`text-[11px] ${subText}`}>{row.tierLabel}</div>
                 </div>
@@ -275,7 +281,13 @@ export function PricingComparisonSection({
                 >
                   <td className="py-3 px-6">
                     <div className={`font-semibold ${row.isKepThat ? 'text-emerald-500' : headingText}`}>
-                      {row.name}
+                      {row.sourceUrl ? (
+                        <a href={row.sourceUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+                          {row.name}
+                        </a>
+                      ) : (
+                        row.name
+                      )}
                     </div>
                     <div className={`text-[11px] ${subText}`}>{row.tierLabel}</div>
                   </td>

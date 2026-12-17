@@ -99,7 +99,9 @@ const TIER_OCR_LIMITS: Record<PlanTier, number> = {
   business: 1000,
 };
 
-// Durable Stripe webhook billing ledger so webhook events survive restarts
+// Stripe is the source of truth for plans. This is only a short-lived cache in front of it:
+// nothing is written to the container disk (Cloud Run loses it on restart) and nothing about the
+// plan is read from Firestore fields the user can edit.
 interface BillingEntitlementRecord {
   uid: string;
   email: string;
@@ -111,48 +113,25 @@ interface BillingEntitlementRecord {
   updatedAt: string;
 }
 
-const DATA_DIR = path.resolve(__dirname, '.data');
-const BILLING_STATE_FILE = path.join(DATA_DIR, 'stripe-billing-state.json');
-
-function loadBillingStore(): Record<string, BillingEntitlementRecord> {
-  try {
-    if (!fs.existsSync(BILLING_STATE_FILE)) return {};
-    const parsed = JSON.parse(fs.readFileSync(BILLING_STATE_FILE, 'utf-8')) as Record<
-      string,
-      BillingEntitlementRecord
-    >;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
+const BILLING_CACHE_TTL_MS = 10 * 60 * 1000;
+const billingCache = new Map<string, { record: BillingEntitlementRecord; cachedAt: number }>();
 
 function saveBillingRecord(record: BillingEntitlementRecord) {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    const store = loadBillingStore();
-    if (record.uid) store[`uid:${record.uid}`] = record;
-    if (record.stripeCustomerId) store[`cust:${record.stripeCustomerId}`] = record;
-    if (record.email) store[`email:${record.email.toLowerCase()}`] = record;
-    fs.writeFileSync(BILLING_STATE_FILE, JSON.stringify(store, null, 2), 'utf-8');
-  } catch (err) {
-    console.warn('Could not persist billing ledger file:', err);
-  }
+  const entry = { record, cachedAt: Date.now() };
+  if (record.uid) billingCache.set(`uid:${record.uid}`, entry);
+  if (record.stripeCustomerId) billingCache.set(`cust:${record.stripeCustomerId}`, entry);
 }
 
-function lookupBillingRecord(
-  uid: string,
-  email?: string,
-  customerId?: string
-): BillingEntitlementRecord | null {
-  const store = loadBillingStore();
-  if (uid && store[`uid:${uid}`]) return store[`uid:${uid}`];
-  if (customerId && store[`cust:${customerId}`]) return store[`cust:${customerId}`];
-  if (email && store[`email:${email.toLowerCase()}`]) return store[`email:${email.toLowerCase()}`];
+function lookupBillingRecord(uid: string, customerId?: string): BillingEntitlementRecord | null {
+  const keys = [uid ? `uid:${uid}` : '', customerId ? `cust:${customerId}` : ''].filter(Boolean);
+  for (const key of keys) {
+    const hit = billingCache.get(key);
+    if (hit && Date.now() - hit.cachedAt < BILLING_CACHE_TTL_MS) return hit.record;
+  }
   return null;
 }
+
+const ACTIVE_SUBSCRIPTION_STATUSES = new Set(['active', 'trialing', 'past_due']);
 
 // Cached Google public X.509 certificates for Firebase Auth JWT verification
 let cachedCerts: Record<string, string> = {};
@@ -179,6 +158,7 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
 interface VerifiedFirebaseUser {
   uid: string;
   email: string;
+  emailVerified: boolean;
   idToken: string;
 }
 
@@ -204,6 +184,7 @@ async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedFirebase
     sub?: string;
     exp?: number;
     email?: string;
+    email_verified?: boolean;
   };
 
   if (header.alg !== 'RS256' || !header.kid) {
@@ -240,6 +221,7 @@ async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedFirebase
   return {
     uid: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : '',
+    emailVerified: payload.email_verified === true,
     idToken: token,
   };
 }
@@ -308,27 +290,14 @@ async function writeFirestoreUserFields(
   uid: string,
   idToken: string,
   updates: Partial<{
-    planTier: PlanTier;
-    billingCycle: BillingCycle;
     ocrScansThisMonth: number;
     ocrUsageMonth: string;
-    stripeCustomerId: string;
-    stripeSubscriptionId: string;
-    subscriptionStatus: string;
   }>
 ): Promise<boolean> {
   if (!FIREBASE_PROJECT_ID) return false;
   const fsFields: Record<string, FirestoreValue> = {};
   const fieldPaths: string[] = [];
 
-  if (updates.planTier !== undefined) {
-    fsFields.planTier = { stringValue: updates.planTier };
-    fieldPaths.push('planTier');
-  }
-  if (updates.billingCycle !== undefined) {
-    fsFields.billingCycle = { stringValue: updates.billingCycle };
-    fieldPaths.push('billingCycle');
-  }
   if (updates.ocrScansThisMonth !== undefined) {
     fsFields.ocrScansThisMonth = { integerValue: String(Math.max(0, Math.round(updates.ocrScansThisMonth))) };
     fieldPaths.push('ocrScansThisMonth');
@@ -336,18 +305,6 @@ async function writeFirestoreUserFields(
   if (updates.ocrUsageMonth !== undefined) {
     fsFields.ocrUsageMonth = { stringValue: updates.ocrUsageMonth };
     fieldPaths.push('ocrUsageMonth');
-  }
-  if (updates.stripeCustomerId !== undefined) {
-    fsFields.stripeCustomerId = { stringValue: updates.stripeCustomerId.slice(0, 128) };
-    fieldPaths.push('stripeCustomerId');
-  }
-  if (updates.stripeSubscriptionId !== undefined) {
-    fsFields.stripeSubscriptionId = { stringValue: updates.stripeSubscriptionId.slice(0, 128) };
-    fieldPaths.push('stripeSubscriptionId');
-  }
-  if (updates.subscriptionStatus !== undefined) {
-    fsFields.subscriptionStatus = { stringValue: updates.subscriptionStatus.slice(0, 32) };
-    fieldPaths.push('subscriptionStatus');
   }
 
   if (fieldPaths.length === 0) return true;
@@ -485,109 +442,118 @@ function verifyStripeWebhookSignature(
 const serverMonthlyScanCounts = new Map<string, { month: string; count: number }>();
 const fxRateCache = new Map<string, { rate: number; date: string }>();
 
-async function resolveAuthoritativeBilling(
-  user: VerifiedFirebaseUser,
-  fsProfile: FirestoreProfileSnapshot | null,
-  requestedTier?: PlanTier
-): Promise<{
+type StripeSubscriptionLite = {
+  id: string;
+  customer?: string;
+  status?: string;
+  metadata?: { uid?: string; planTier?: string; billingCycle?: string };
+  items?: { data?: Array<{ price?: { unit_amount?: number; recurring?: { interval?: string } } }> };
+};
+
+function pickBestSubscription(subs: StripeSubscriptionLite[]): StripeSubscriptionLite | null {
+  const rank: Record<PlanTier, number> = { starter: 0, solo_pro: 1, business: 2 };
+  let best: StripeSubscriptionLite | null = null;
+  for (const sub of subs) {
+    if (!ACTIVE_SUBSCRIPTION_STATUSES.has(String(sub.status || ''))) continue;
+    if (!best || rank[classifyStripeSubscription(sub).planTier] > rank[classifyStripeSubscription(best).planTier]) {
+      best = sub;
+    }
+  }
+  return best;
+}
+
+async function stripeGet<T>(stripeKey: string, pathAndQuery: string): Promise<T | null> {
+  const resp = await fetch(`https://api.stripe.com/v1/${pathAndQuery}`, {
+    headers: { Authorization: `Bearer ${stripeKey}` },
+  });
+  if (!resp.ok) return null;
+  return (await resp.json()) as T;
+}
+
+/**
+ * Works out the user's plan from Stripe only. Firestore plan fields are never trusted because
+ * the browser can write to that document.
+ */
+async function resolveAuthoritativeBilling(user: VerifiedFirebaseUser): Promise<{
   planTier: PlanTier;
   billingCycle: BillingCycle;
   subscriptionStatus: string;
   stripeCustomerId: string;
   stripeSubscriptionId: string;
 }> {
-  const stripeKey = process.env.STRIPE_SECRET_KEY;
-  if (!stripeKey) {
-    const tier =
-      fsProfile?.planTier && fsProfile.planTier !== 'starter'
-        ? fsProfile.planTier
-        : requestedTier === 'business' || requestedTier === 'solo_pro'
-          ? requestedTier
-          : 'starter';
-    return {
-      planTier: tier,
-      billingCycle: fsProfile?.billingCycle || 'monthly',
-      subscriptionStatus: 'sandbox',
-      stripeCustomerId: fsProfile?.stripeCustomerId || '',
-      stripeSubscriptionId: fsProfile?.stripeSubscriptionId || '',
-    };
-  }
-
-  // 1. Check webhook-persisted entitlement first
-  const webhookRec = lookupBillingRecord(user.uid, user.email, fsProfile?.stripeCustomerId);
-  if (webhookRec) {
-    return {
-      planTier: webhookRec.planTier,
-      billingCycle: webhookRec.billingCycle,
-      subscriptionStatus: webhookRec.subscriptionStatus,
-      stripeCustomerId: webhookRec.stripeCustomerId,
-      stripeSubscriptionId: webhookRec.stripeSubscriptionId,
-    };
-  }
-
-  // 2. Query Stripe Subscriptions API if customer exists by email
-  if (user.email) {
-    try {
-      const custResp = await fetch(
-        `https://api.stripe.com/v1/customers?email=${encodeURIComponent(user.email)}&limit=3`,
-        { headers: { Authorization: `Bearer ${stripeKey}` } }
-      );
-      if (custResp.ok) {
-        const custData = (await custResp.json()) as { data?: Array<{ id: string }> };
-        for (const cust of custData.data || []) {
-          const subResp = await fetch(
-            `https://api.stripe.com/v1/subscriptions?customer=${encodeURIComponent(cust.id)}&limit=5`,
-            { headers: { Authorization: `Bearer ${stripeKey}` } }
-          );
-          if (!subResp.ok) continue;
-          const subData = (await subResp.json()) as {
-            data?: Array<{
-              id: string;
-              status?: string;
-              metadata?: { planTier?: string; billingCycle?: string };
-              items?: {
-                data?: Array<{
-                  price?: { unit_amount?: number; recurring?: { interval?: string } };
-                }>;
-              };
-            }>;
-          };
-          for (const sub of subData.data || []) {
-            const classified = classifyStripeSubscription(sub);
-            if (classified.planTier !== 'starter') {
-              saveBillingRecord({
-                uid: user.uid,
-                email: user.email,
-                planTier: classified.planTier,
-                billingCycle: classified.billingCycle,
-                subscriptionStatus: classified.status,
-                stripeCustomerId: cust.id,
-                stripeSubscriptionId: sub.id,
-                updatedAt: new Date().toISOString(),
-              });
-              return {
-                planTier: classified.planTier,
-                billingCycle: classified.billingCycle,
-                subscriptionStatus: classified.status,
-                stripeCustomerId: cust.id,
-                stripeSubscriptionId: sub.id,
-              };
-            }
-          }
-        }
-      }
-    } catch {
-      // Fall back to Firestore stored state or starter on transient Stripe API outage
-    }
-  }
-
-  return {
-    planTier: fsProfile?.planTier || 'starter',
-    billingCycle: fsProfile?.billingCycle || 'monthly',
-    subscriptionStatus: fsProfile?.subscriptionStatus || 'free',
-    stripeCustomerId: fsProfile?.stripeCustomerId || '',
-    stripeSubscriptionId: fsProfile?.stripeSubscriptionId || '',
+  const free = {
+    planTier: 'starter' as PlanTier,
+    billingCycle: 'monthly' as BillingCycle,
+    subscriptionStatus: 'free',
+    stripeCustomerId: '',
+    stripeSubscriptionId: '',
   };
+  const stripeKey = process.env.STRIPE_SECRET_KEY;
+  if (!stripeKey) return { ...free, subscriptionStatus: 'payments_not_configured' };
+
+  const cached = lookupBillingRecord(user.uid);
+  if (cached) {
+    return {
+      planTier: cached.planTier,
+      billingCycle: cached.billingCycle,
+      subscriptionStatus: cached.subscriptionStatus,
+      stripeCustomerId: cached.stripeCustomerId,
+      stripeSubscriptionId: cached.stripeSubscriptionId,
+    };
+  }
+
+  try {
+    // 1. Subscriptions created by our checkout carry the Firebase uid in metadata.
+    const query = encodeURIComponent(`metadata['uid']:'${user.uid.replace(/'/g, '')}'`);
+    const byUid = await stripeGet<{ data?: StripeSubscriptionLite[] }>(
+      stripeKey,
+      `subscriptions/search?query=${query}&limit=10`
+    );
+    let best = pickBestSubscription(byUid?.data || []);
+
+    // 2. Fallback for older subscriptions: customers with the same verified email.
+    if (!best && user.email && user.emailVerified) {
+      const customers = await stripeGet<{ data?: Array<{ id: string }> }>(
+        stripeKey,
+        `customers?email=${encodeURIComponent(user.email)}&limit=3`
+      );
+      for (const cust of customers?.data || []) {
+        const subs = await stripeGet<{ data?: StripeSubscriptionLite[] }>(
+          stripeKey,
+          `subscriptions?customer=${encodeURIComponent(cust.id)}&status=all&limit=10`
+        );
+        best = pickBestSubscription(subs?.data || []);
+        if (best) break;
+      }
+    }
+
+    const record: BillingEntitlementRecord = best
+      ? (() => {
+          const classified = classifyStripeSubscription(best);
+          return {
+            uid: user.uid,
+            email: user.email,
+            planTier: classified.planTier,
+            billingCycle: classified.billingCycle,
+            subscriptionStatus: classified.status,
+            stripeCustomerId: String(best.customer || ''),
+            stripeSubscriptionId: best.id,
+            updatedAt: new Date().toISOString(),
+          };
+        })()
+      : { uid: user.uid, email: user.email, ...free, updatedAt: new Date().toISOString() };
+    saveBillingRecord(record);
+    return {
+      planTier: record.planTier,
+      billingCycle: record.billingCycle,
+      subscriptionStatus: record.subscriptionStatus,
+      stripeCustomerId: record.stripeCustomerId,
+      stripeSubscriptionId: record.stripeSubscriptionId,
+    };
+  } catch {
+    // Stripe outage: fail closed to the free plan rather than trusting the browser.
+    return free;
+  }
 }
 
 async function startServer() {
@@ -670,7 +636,7 @@ async function startServer() {
             };
           };
           const customerId = String(sub.customer || '');
-          const existing = lookupBillingRecord(sub.metadata?.uid || '', '', customerId);
+          const existing = lookupBillingRecord(sub.metadata?.uid || '', customerId);
           const classified =
             event.type === 'customer.subscription.deleted'
               ? { planTier: 'starter' as PlanTier, billingCycle: 'monthly' as BillingCycle, status: 'canceled' }
@@ -782,7 +748,7 @@ async function startServer() {
     try {
       const user = await verifyFirebaseBearerToken(req);
       const fsProfile = await readFirestoreUserProfile(user.uid, user.idToken);
-      const billing = await resolveAuthoritativeBilling(user, fsProfile);
+      const billing = await resolveAuthoritativeBilling(user);
       const currentMonth = new Date().toISOString().slice(0, 7);
 
       const memUsage = serverMonthlyScanCounts.get(user.uid);
@@ -790,25 +756,10 @@ async function startServer() {
       const fsCount = fsProfile?.ocrUsageMonth === currentMonth ? fsProfile.ocrScansThisMonth : 0;
       const ocrScansThisMonth = Math.max(memCount, fsCount);
 
-      if (fsProfile) {
-        const needsPlanUpdate =
-          fsProfile.planTier !== billing.planTier ||
-          fsProfile.billingCycle !== billing.billingCycle ||
-          fsProfile.subscriptionStatus !== billing.subscriptionStatus;
-
-        if (needsPlanUpdate) {
-          await writeFirestoreUserFields(user.uid, user.idToken, {
-            planTier: billing.planTier,
-            billingCycle: billing.billingCycle,
-            stripeCustomerId: billing.stripeCustomerId,
-            stripeSubscriptionId: billing.stripeSubscriptionId,
-            subscriptionStatus: billing.subscriptionStatus,
-          });
-        }
-      }
-
       res.json({
+        synced: true,
         ...billing,
+        ocrLimit: TIER_OCR_LIMITS[billing.planTier],
         ocrScansThisMonth,
         ocrUsageMonth: currentMonth,
       });
@@ -965,14 +916,6 @@ async function startServer() {
         updatedAt: new Date().toISOString(),
       });
 
-      await writeFirestoreUserFields(user.uid, user.idToken, {
-        planTier,
-        billingCycle,
-        stripeCustomerId,
-        stripeSubscriptionId,
-        subscriptionStatus: 'active',
-      });
-
       res.json({
         verified: true,
         planTier,
@@ -989,14 +932,13 @@ async function startServer() {
     try {
       const user = await verifyFirebaseBearerToken(req);
 
-      const { imageBase64, mimeType, planTier } = req.body as {
+      const { imageBase64, mimeType } = req.body as {
         imageBase64?: string;
         mimeType?: string;
-        planTier?: PlanTier;
       };
 
       const fsProfile = await readFirestoreUserProfile(user.uid, user.idToken);
-      const billing = await resolveAuthoritativeBilling(user, fsProfile, planTier);
+      const billing = await resolveAuthoritativeBilling(user);
       const monthlyLimit = TIER_OCR_LIMITS[billing.planTier];
       const currentMonth = new Date().toISOString().slice(0, 7);
 
@@ -1053,6 +995,7 @@ Rules:
 - Extract the exact merchant/vendor name cleanly (e.g., "Staples", "Delta Air Lines", "Amazon Web Services").
 - Extract the transaction date in YYYY-MM-DD format. If year is missing or ambiguous, infer the most likely recent year based on ${todayIso}.
 - Extract the final total amount paid (positive number), any sales tax / VAT amount (0 if not shown), and any gratuity/tip amount (0 if not shown).
+- Set tipIncludedInTotal to true when the amount you return already includes the tip (for example a handwritten tip AND a handwritten new total). Set it to false when a tip was written on but the amount you return is the printed total before the tip.
 - Pick the single best matching category from this exact list: ${ALLOWED_CATEGORIES.join(', ')}.
   - Use "Business Meals" (50%) for restaurants/coffee/client dining (NEVER Entertainment).
   - Use "Entertainment" (0%) for concerts, sporting events, theater, golf, or recreation.
@@ -1083,7 +1026,11 @@ Rules:
               date: { type: Type.STRING, description: 'Transaction date in YYYY-MM-DD format.' },
               amount: { type: Type.NUMBER, description: 'Total amount paid on the receipt.' },
               taxAmount: { type: Type.NUMBER, description: 'Tax amount included, or 0 if not listed.' },
-              tipAmount: { type: Type.NUMBER, description: 'Tip or gratuity amount included, or 0 if not listed.' },
+              tipAmount: { type: Type.NUMBER, description: 'Tip or gratuity amount, or 0 if not listed.' },
+              tipIncludedInTotal: {
+                type: Type.BOOLEAN,
+                description: 'True if the returned amount already includes the tip; false if the tip was added on top of it.',
+              },
               currency: { type: Type.STRING, description: 'Three-letter ISO currency code such as USD, EUR, GBP, CAD.' },
               category: { type: Type.STRING, description: 'Best matching tax category from the allowed list.' },
               deductiblePercent: { type: Type.INTEGER, description: 'Recommended tax deductible percentage from 0 to 100.' },
@@ -1164,11 +1111,10 @@ Rules:
       // Authoritatively increment scan count in both server cache and Firestore
       const nextCount = effectiveCount + 1;
       serverMonthlyScanCounts.set(user.uid, { month: currentMonth, count: nextCount });
+      // Firestore rules only let this counter go up within a month, so the browser can't reset it.
       await writeFirestoreUserFields(user.uid, user.idToken, {
         ocrScansThisMonth: nextCount,
         ocrUsageMonth: currentMonth,
-        planTier: billing.planTier,
-        billingCycle: billing.billingCycle,
       });
 
       res.json({
@@ -1177,6 +1123,7 @@ Rules:
         amount,
         taxAmount,
         tipAmount,
+        tipIncludedInTotal: parsed.tipIncludedInTotal !== false,
         currency: String(parsed.currency || 'USD').trim().toUpperCase().slice(0, 10) || 'USD',
         category: validCategory,
         deductiblePercent,

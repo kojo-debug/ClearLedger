@@ -60,7 +60,9 @@ export function LandingDashboardPreview({
   );
 
   const grossTotal = scopedReceipts.reduce((sum, r) => sum + getReceiptHomeGross(r), 0);
-  const deductibleTotal = scopedReceipts.reduce((sum, r) => sum + r.deductibleAmount, 0);
+  const deductibleTotal = scopedReceipts
+    .filter((r) => r.status === 'verified')
+    .reduce((sum, r) => sum + r.deductibleAmount, 0);
   const estimatedSavings = deductibleTotal * (taxRatePercent / 100);
   const verifiedCount = scopedReceipts.filter((r) => r.status === 'verified').length;
   const needsReviewCount = scopedReceipts.filter((r) => r.status === 'needs_review').length;

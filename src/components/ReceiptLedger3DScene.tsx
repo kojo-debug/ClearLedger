@@ -83,7 +83,7 @@ function createReceiptTexture(spec: ReceiptSpec, maxAnisotropy: number): THREE.C
     // Header
     ctx.fillStyle = '#64748B';
     ctx.font = '600 18px "JetBrains Mono", monospace';
-    ctx.fillText('CLEARLEDGER OCR VERIFIED', 36, 56);
+    ctx.fillText('KEPTHAT RECEIPT', 36, 56);
 
     ctx.fillStyle = '#0F172A';
     ctx.font = '700 32px "Plus Jakarta Sans", sans-serif';
@@ -495,7 +495,7 @@ function StaticReceiptFallback() {
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
           <div>
             <div className="text-[11px] font-mono text-emerald-700 font-semibold">
-              CLEARLEDGER OCR VERIFIED
+              KepThat receipt
             </div>
             <div className="text-base font-bold text-slate-900 mt-0.5">Staples Business Depot</div>
           </div>

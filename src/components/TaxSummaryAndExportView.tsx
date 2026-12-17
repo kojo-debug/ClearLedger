@@ -36,6 +36,7 @@ import {
   downloadCpaPackageJson,
   KEPTHAT_DISCLAIMER,
 } from '../lib/cpaPackage';
+import { applyVehicleMethod } from '../lib/taxRules';
 import { MonthlySummaryChart } from './MonthlySummaryChart';
 import { CategoryDonutChart } from './CategoryDonutChart';
 
@@ -56,12 +57,19 @@ interface TaxSummaryAndExportViewProps {
 export function TaxSummaryAndExportView({
   mode,
   year,
-  receipts,
-  mileageLogs,
+  receipts: rawReceipts,
+  mileageLogs: rawMileageLogs,
   profile,
   onUpdateProfile,
   onOpenInbox,
 }: TaxSummaryAndExportViewProps) {
+  // Vehicle election decides whether fuel receipts or the mileage log feed line 9 (never both).
+  const vehicleView = useMemo(
+    () => applyVehicleMethod(rawReceipts, rawMileageLogs, profile?.vehicleDeductionMethod),
+    [rawReceipts, rawMileageLogs, profile?.vehicleDeductionMethod]
+  );
+  const receipts: Receipt[] = vehicleView.receipts;
+  const mileageLogs = vehicleView.countedMileageLogs;
   const [businessName, setBusinessName] = useState(profile?.businessName || '');
   const [taxRate, setTaxRate] = useState(String(profile?.defaultTaxRate ?? 25));
   const [currency, setCurrency] = useState(profile?.currency || 'USD');
@@ -114,12 +122,12 @@ export function TaxSummaryAndExportView({
   const cpaPackage = useMemo(
     () =>
       buildCpaPackageData({
-        receipts,
-        mileageLogs,
+        receipts: rawReceipts,
+        mileageLogs: rawMileageLogs,
         profile,
         year,
       }),
-    [receipts, mileageLogs, profile, year]
+    [rawReceipts, rawMileageLogs, profile, year]
   );
 
   const mileageDeductionTotal = nonSampleMileage.reduce((s, m) => s + m.deductibleAmount, 0);
