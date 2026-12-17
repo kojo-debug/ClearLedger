@@ -26,8 +26,8 @@ export default defineConfig(() => {
           short_name: 'KepThat',
           description:
             'Track and categorize tax-deductible receipts with OCR scanning, monthly summaries, and tax exports.',
-          theme_color: '#0f172a',
-          background_color: '#eef2f7',
+          theme_color: '#f4f5f9',
+          background_color: '#f4f5f9',
           display: 'standalone',
           start_url: '/',
           scope: '/',

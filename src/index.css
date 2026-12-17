@@ -1,40 +1,240 @@
 @import "tailwindcss";
 
+/*
+ * KepThat visual system: carbon-copy receipt books.
+ * White slips, carbon-blue ink, and a yellow highlighter for anything that still needs you.
+ * The emerald and slate scales are remapped so older screens pick up the same ink colors.
+ */
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Archivo", ui-sans-serif, system-ui, sans-serif;
+
+  --color-paper: #f4f5f9;
+  --color-slip: #ffffff;
+  --color-ink: #171a33;
+  --color-ink-soft: #474b6b;
+  --color-muted: #6a6f90;
+  --color-rule: #dcdfea;
+  --color-carbon: #2c34c9;
+  --color-carbon-deep: #1d2392;
+  --color-carbon-wash: #e8eafc;
+  --color-hi: #ffe45c;
+  --color-hi-deep: #8a6d00;
+  --color-dupe: #f9d6dc;
+  --color-dupe-ink: #8c2238;
+
+  --color-emerald-50: #eef0fd;
+  --color-emerald-100: #dde1fb;
+  --color-emerald-200: #bcc3f6;
+  --color-emerald-300: #929def;
+  --color-emerald-400: #6672e5;
+  --color-emerald-500: #444fda;
+  --color-emerald-600: #2c34c9;
+  --color-emerald-700: #232aa6;
+  --color-emerald-800: #1d2384;
+  --color-emerald-900: #191e66;
+  --color-emerald-950: #10133f;
+
+  --color-slate-50: #f7f8fb;
+  --color-slate-100: #eef0f6;
+  --color-slate-200: #dcdfea;
+  --color-slate-300: #c2c6d8;
+  --color-slate-400: #9095b2;
+  --color-slate-500: #5e6384;
+  --color-slate-600: #474b6b;
+  --color-slate-700: #353956;
+  --color-slate-800: #252842;
+  --color-slate-900: #171a33;
+  --color-slate-950: #0e1024;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    color: #0f172a;
-    background-color: #eef2f7;
-    scroll-behavior: smooth;
+    color: var(--color-ink);
+    background-color: var(--color-paper);
+    -webkit-tap-highlight-color: transparent;
+    text-rendering: optimizeLegibility;
   }
 
-  h1, h2, h3, h4 {
-    font-family: var(--font-display);
+  body {
+    overscroll-behavior-y: none;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-carbon);
+    outline-offset: 2px;
+  }
+
+  input,
+  select,
+  textarea,
+  button {
+    font: inherit;
+  }
+
+  /* 16px inputs stop iOS Safari from zooming the page on focus. */
+  input,
+  select,
+  textarea {
+    font-size: max(16px, 1em);
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+.tabular-nums,
+.figures {
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
-.kepthat-3d-hero {
-  background-color: #090D16;
-  background-image:
-    radial-gradient(ellipse 68% 52% at 74% 24%, rgba(59, 130, 246, 0.14), transparent 70%),
-    radial-gradient(ellipse 52% 40% at 18% 12%, rgba(16, 185, 129, 0.10), transparent 68%),
-    radial-gradient(ellipse 80% 45% at 50% 96%, rgba(15, 23, 42, 0.55), transparent 72%);
+/* Wide, heavy Archivo for money. The width axis is the brand's one loud move. */
+.amount-display {
+  font-stretch: 125%;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums lining-nums;
+  line-height: 0.95;
+}
+
+.amount-wide {
+  font-stretch: 118%;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.label-narrow {
+  font-stretch: 88%;
+}
+
+/* Highlighter stroke: drawn behind text, slightly ragged at the ends like a real marker. */
+.hl {
+  background-image: linear-gradient(
+    101deg,
+    transparent 0.15em,
+    color-mix(in srgb, var(--color-hi) 92%, transparent) 0.35em,
+    var(--color-hi) 55%,
+    color-mix(in srgb, var(--color-hi) 85%, transparent) calc(100% - 0.3em),
+    transparent calc(100% - 0.1em)
+  );
+  background-repeat: no-repeat;
+  background-size: 100% 78%;
+  background-position: 0 70%;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding: 0 0.2em;
+  margin: 0 -0.2em;
+}
+
+/* A receipt slip: white paper with a torn zigzag bottom edge. */
+.slip {
+  background: var(--color-slip);
+  position: relative;
+  --tooth: 9px;
+  -webkit-mask:
+    linear-gradient(#000 0 0) top / 100% calc(100% - var(--tooth)) no-repeat,
+    conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / calc(var(--tooth) * 2)
+      var(--tooth) repeat-x;
+  mask:
+    linear-gradient(#000 0 0) top / 100% calc(100% - var(--tooth)) no-repeat,
+    conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / calc(var(--tooth) * 2)
+      var(--tooth) repeat-x;
+  padding-bottom: calc(var(--tooth) + 14px);
+  filter: drop-shadow(0 1px 0 var(--color-rule));
+}
+
+.dashed-rule {
+  background-image: linear-gradient(90deg, var(--color-rule) 55%, transparent 0);
+  background-size: 8px 1px;
+  background-repeat: repeat-x;
+  height: 1px;
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* A receipt that was just confirmed gets a stamp; this is the only celebratory motion in the app. */
+@keyframes stamp {
+  0% {
+    transform: scale(1.6) rotate(-14deg);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(0.94) rotate(-8deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(-8deg);
+    opacity: 1;
+  }
+}
+
+@keyframes scan-line {
+  0% {
+    transform: translateY(0);
+  }
+  100% {
+    transform: translateY(100%);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 260ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+.animate-fade-in {
+  animation: fade-in 200ms ease-out;
+}
+
+.animate-stamp {
+  animation: stamp 380ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sheet-up,
+  .animate-fade-in,
+  .animate-stamp {
+    animation: none;
+  }
+  .scan-line {
+    display: none;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
 }
 
 @media print {
   body {
     background: #ffffff !important;
-    color: #0f172a !important;
+    color: #171a33 !important;
   }
 
   .no-print {
@@ -48,4 +248,9 @@
   .print-break-inside-avoid {
     break-inside: avoid;
   }
+}
+
+/* Older summary screens use this as a dark header band; it is now solid ink. */
+.kepthat-3d-hero {
+  background-color: var(--color-ink);
 }

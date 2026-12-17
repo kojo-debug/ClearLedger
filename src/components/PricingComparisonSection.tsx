@@ -48,15 +48,12 @@ export function PricingComparisonSection({
     <div className="space-y-10">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
         <div className="max-w-2xl space-y-2">
-          <p className="text-xs font-medium tracking-[0.14em] uppercase text-emerald-500">
-            Transparent Pricing &amp; Market Comparison
-          </p>
           <h2 className={`text-2xl sm:text-3xl font-semibold tracking-tight [text-wrap:balance] ${headingText}`}>
-            Simple solo pricing with built-in OCR &amp; CPA preparation packs.
+            Free for 12 scans a month. $7.99 when you need more.
           </h2>
           <p className={`text-sm leading-relaxed ${mutedText}`}>
-            Start with 12 free AI receipt scans every month, or upgrade to Solo Pro ($7.99/mo) for
-            250 scans, Cloud Storage photo backup, and one-click CPA review packages.
+            Solo Pro gives you 250 scans, photo backup and the one-file package for your accountant.
+            Prices of other apps are listed below so you can compare.
           </p>
         </div>
 
