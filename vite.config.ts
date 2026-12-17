@@ -22,8 +22,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'ClearLedger — Tax Receipt Tracker',
-          short_name: 'ClearLedger',
+          name: 'Kepthat — Smart Receipt & Tax Tracker',
+          short_name: 'Kepthat',
           description:
             'Track and categorize tax-deductible receipts with OCR scanning, monthly summaries, and tax exports.',
           theme_color: '#0f172a',
@@ -53,7 +53,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [

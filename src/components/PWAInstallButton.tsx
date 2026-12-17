@@ -49,7 +49,7 @@ export function PWAInstallButton({ dark = false }: { dark?: boolean }) {
             <div className="w-full max-w-sm rounded-xl bg-white border border-slate-200 p-6">
               <div className="flex items-center justify-between mb-3">
                 <h3 id="ios-install-title" className="text-base font-semibold text-slate-900">
-                  Add ClearLedger to Home Screen
+                  Add Kepthat to Home Screen
                 </h3>
                 <button
                   type="button"
@@ -65,7 +65,7 @@ export function PWAInstallButton({ dark = false }: { dark?: boolean }) {
                 <br />
                 2. Scroll down and tap <strong>Add to Home Screen</strong>.
                 <br />
-                3. Open ClearLedger from your home screen for the full-screen app experience and
+                3. Open Kepthat from your home screen for the full-screen app experience and
                 new app icon.
               </p>
               <button

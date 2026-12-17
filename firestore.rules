@@ -36,6 +36,14 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function isValidPlanTier(tier) {
+      return tier in ['starter', 'solo_pro', 'business'];
+    }
+
+    function isValidBillingCycle(cycle) {
+      return cycle in ['monthly', 'annual'];
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll([
@@ -44,7 +52,9 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'uid', 'email', 'displayName', 'businessName',
-        'defaultTaxRate', 'currency', 'seededSample', 'createdAt', 'updatedAt'
+        'defaultTaxRate', 'currency', 'seededSample',
+        'planTier', 'billingCycle', 'ocrScansThisMonth', 'ocrUsageMonth',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.uid) &&
       data.uid == userId &&
@@ -55,6 +65,10 @@ service cloud.firestore {
       data.defaultTaxRate is number && data.defaultTaxRate >= 0 && data.defaultTaxRate <= 100 &&
       data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10 &&
       data.seededSample is bool &&
+      (!('planTier' in data) || (data.planTier is string && data.planTier.size() <= 24 && isValidPlanTier(data.planTier))) &&
+      (!('billingCycle' in data) || (data.billingCycle is string && data.billingCycle.size() <= 16 && isValidBillingCycle(data.billingCycle))) &&
+      (!('ocrScansThisMonth' in data) || (data.ocrScansThisMonth is int && data.ocrScansThisMonth >= 0 && data.ocrScansThisMonth <= 100000)) &&
+      (!('ocrUsageMonth' in data) || (data.ocrUsageMonth is string && data.ocrUsageMonth.size() == 7 && data.ocrUsageMonth.matches('^\\d{4}-\\d{2}$'))) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -142,9 +156,16 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'businessName', 'defaultTaxRate', 'currency', 'seededSample', 'updatedAt'
-        ]);
+        (
+          // Action: Update tax preferences or sample seeding flag
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'businessName', 'defaultTaxRate', 'currency', 'seededSample', 'updatedAt'
+          ]) ||
+          // Action: Update subscription plan or monthly OCR scan usage counter
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'planTier', 'billingCycle', 'ocrScansThisMonth', 'ocrUsageMonth', 'updatedAt'
+          ])
+        );
 
       allow delete: if false;
 

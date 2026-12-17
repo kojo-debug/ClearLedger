@@ -8,8 +8,10 @@ import {
   type ReceiptStatus,
   type TaxCategory,
 } from '../types/receipt';
+import { getCategoryVisual } from '../lib/categoryStyles';
 import { getLocalReceiptImage } from '../lib/localImageStore';
 import { formatCurrency } from '../lib/exportReports';
+import { ExtractedReceiptPreview } from './ExtractedReceiptPreview';
 
 interface ReceiptDetailDrawerProps {
   receipt: Receipt | null;
@@ -67,6 +69,9 @@ export function ReceiptDetailDrawer({
   }, [receipt]);
 
   if (!receipt) return null;
+
+  const categoryVisual = getCategoryVisual(category);
+  const CategoryIcon = categoryVisual.icon;
 
   const handleCategoryChange = (nextCategory: TaxCategory) => {
     setCategory(nextCategory);
@@ -139,25 +144,34 @@ export function ReceiptDetailDrawer({
     >
       <div className="w-full max-w-xl bg-white h-full border-l border-slate-200 flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-          <div className="min-w-0">
-            <h2 id="drawer-receipt-title" className="text-base font-semibold text-slate-900 truncate">
-              {receipt.vendor}
-            </h2>
-            <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
-              <span className="font-mono tabular-nums">{receipt.date}</span>
-              <span aria-hidden="true">·</span>
-              <span>{CATEGORY_META[category]?.taxLineCode}</span>
-              <span aria-hidden="true">·</span>
-              <span className="capitalize">
-                {receipt.ocrConfidence === 'manual' ? 'Manual Entry' : `OCR (${receipt.ocrConfidence})`}
-              </span>
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-lg ${categoryVisual.iconBg} ${categoryVisual.iconText} border ${categoryVisual.borderTint} flex items-center justify-center shrink-0`}
+            >
+              <CategoryIcon className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 id="drawer-receipt-title" className="text-base font-semibold text-slate-900 truncate">
+                {receipt.vendor}
+              </h2>
+              <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                <span className="font-mono tabular-nums">{receipt.date}</span>
+                <span aria-hidden="true">·</span>
+                <span className={`font-medium ${categoryVisual.accentText}`}>
+                  {CATEGORY_META[category]?.taxLineCode}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="capitalize">
+                  {receipt.ocrConfidence === 'manual' ? 'Manual Entry' : `OCR (${receipt.ocrConfidence})`}
+                </span>
+              </div>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close details"
-            className="p-2 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer"
+            className="p-2 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -179,6 +193,22 @@ export function ReceiptDetailDrawer({
               <span>Original receipt photo was stored locally on the browser used during upload.</span>
             </div>
           ) : null}
+
+          <ExtractedReceiptPreview
+            vendor={vendor}
+            date={date}
+            amount={Number(amount) || 0}
+            taxAmount={Number(taxAmount) || 0}
+            currency={currency || 'USD'}
+            category={category}
+            deductiblePercent={Number(deductiblePercent) || 0}
+            status={status}
+            paymentMethod={paymentMethod}
+            receiptNumber={receiptNumber}
+            lineItemsSummary={lineItemsSummary}
+            notes={notes}
+            ocrConfidence={receipt.ocrConfidence}
+          />
 
           {errorMsg && (
             <div className="p-3 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg">

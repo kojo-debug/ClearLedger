@@ -8,6 +8,8 @@ import {
   exportMonthlySummaryCsv,
   formatCurrency,
 } from '../lib/exportReports';
+import { MonthlySummaryChart } from './MonthlySummaryChart';
+import { CategoryDonutChart } from './CategoryDonutChart';
 
 interface TaxSummaryAndExportViewProps {
   mode: 'tax-summary' | 'exports';
@@ -72,6 +74,58 @@ export function TaxSummaryAndExportView({
 
   return (
     <div className="space-y-6">
+      {/* Deep-Navy Tax Readiness Banner */}
+      <div className="rounded-xl clearledger-3d-hero text-white border border-slate-800 px-5 sm:px-6 py-5 no-print">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
+          <div>
+            <div className="text-[11px] text-slate-400">{year} Gross Spend</div>
+            <div className="text-xl font-semibold font-mono tabular-nums text-white mt-0.5">
+              {formatCurrency(totalGross, activeCurrency)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-400">Deductible Total</div>
+            <div className="text-xl font-semibold font-mono tabular-nums text-emerald-400 mt-0.5">
+              {formatCurrency(totalDeductible, activeCurrency)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-400">Sales Tax Tracked</div>
+            <div className="text-xl font-semibold font-mono tabular-nums text-slate-200 mt-0.5">
+              {formatCurrency(totalSalesTax, activeCurrency)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-400">
+              Est. Savings ({effectiveTaxRate}%)
+            </div>
+            <div className="text-xl font-semibold font-mono tabular-nums text-blue-400 mt-0.5">
+              {formatCurrency(totalSavings, activeCurrency)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Interactive Bar & Pie Charts for Tax Breakdown */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6 items-stretch no-print">
+        <div className="xl:col-span-8">
+          <MonthlySummaryChart
+            months={monthlySummaries}
+            currency={activeCurrency}
+            selectedMonth={null}
+            onSelectMonth={() => {}}
+          />
+        </div>
+        <div className="xl:col-span-4">
+          <CategoryDonutChart
+            year={year}
+            currency={activeCurrency}
+            categories={categorySummaries}
+            onViewAll={() => {}}
+          />
+        </div>
+      </div>
+
       {/* Export Center */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 print-break-inside-avoid">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">

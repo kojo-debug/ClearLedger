@@ -1,19 +1,28 @@
 import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import { Upload, Camera, FileText, Loader2, X, CheckCircle2, AlertCircle } from 'lucide-react';
+import { auth } from '../lib/firebase';
+import { getCategoryVisual } from '../lib/categoryStyles';
+import { getPlanById } from '../lib/pricingPlans';
 import {
   CATEGORY_META,
   TAX_CATEGORIES,
   type OcrConfidence,
+  type PlanTier,
   type ReceiptFormValues,
   type ReceiptStatus,
   type TaxCategory,
 } from '../types/receipt';
+import { ExtractedReceiptPreview } from './ExtractedReceiptPreview';
 
 interface ScanReceiptModalProps {
   isOpen: boolean;
   defaultCurrency: string;
+  planTier: PlanTier;
+  scansUsedThisMonth: number;
   onClose: () => void;
   onSaveReceipt: (form: ReceiptFormValues, localImageDataUrl: string | null) => Promise<void>;
+  onOcrScanSuccess: () => Promise<void>;
+  onUpgradePlan: () => void;
 }
 
 async function compressReceiptImage(file: File): Promise<{ base64: string; mimeType: string }> {
@@ -69,9 +78,15 @@ async function compressReceiptImage(file: File): Promise<{ base64: string; mimeT
 export function ScanReceiptModal({
   isOpen,
   defaultCurrency,
+  planTier,
+  scansUsedThisMonth,
   onClose,
   onSaveReceipt,
+  onOcrScanSuccess,
+  onUpgradePlan,
 }: ScanReceiptModalProps) {
+  const activePlan = getPlanById(planTier);
+  const quotaReached = scansUsedThisMonth >= activePlan.ocrLimitPerMonth;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -100,6 +115,10 @@ export function ScanReceiptModal({
   const [ocrConfidence, setOcrConfidence] = useState<OcrConfidence>('manual');
 
   if (!isOpen) return null;
+
+  const activeCategoryVisual = getCategoryVisual(category);
+  const ActiveCategoryIcon = activeCategoryVisual.icon;
+  const showReceiptCard = scanCompleted || vendor.trim().length > 0 || Number(amount) > 0;
 
   const resetForm = () => {
     setPreviewDataUrl(null);
@@ -131,6 +150,14 @@ export function ScanReceiptModal({
   const processFile = async (file: File) => {
     setScanError(null);
     setScanCompleted(false);
+
+    if (quotaReached) {
+      setScanError(
+        `You have used all ${activePlan.ocrLimitPerMonth} AI OCR scans included in ${activePlan.name} this month. Upgrade your plan or enter the receipt manually.`
+      );
+      return;
+    }
+
     setIsScanning(true);
 
     try {
@@ -138,12 +165,22 @@ export function ScanReceiptModal({
       setPreviewIsPdf(mimeType === 'application/pdf');
       setPreviewDataUrl(mimeType === 'application/pdf' ? null : base64);
 
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error('Please sign in again before scanning receipts.');
+      }
+
       const response = await fetch('/api/scan-receipt', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           imageBase64: base64,
           mimeType,
+          planTier,
+          clientMonthlyCount: scansUsedThisMonth,
         }),
       });
 
@@ -178,6 +215,7 @@ export function ScanReceiptModal({
       setLineItemsSummary(payload.lineItemsSummary || '');
       setNotes(payload.notes || '');
       setScanCompleted(true);
+      await onOcrScanSuccess();
     } catch (err: unknown) {
       setScanError(
         err instanceof Error
@@ -398,6 +436,28 @@ export function ScanReceiptModal({
                 )}
               </div>
 
+              <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
+                <span>
+                  {activePlan.name} ·{' '}
+                  <span className="font-mono tabular-nums font-medium text-slate-700">
+                    {scansUsedThisMonth} / {activePlan.ocrLimitPerMonth}
+                  </span>{' '}
+                  OCR scans used
+                </span>
+                {planTier !== 'business' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleClose();
+                      onUpgradePlan();
+                    }}
+                    className="font-semibold text-emerald-700 hover:text-emerald-600 cursor-pointer"
+                  >
+                    Upgrade limit
+                  </button>
+                )}
+              </div>
+
               {scanCompleted && (
                 <div className="flex items-start gap-2.5 p-3.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">
                   <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
@@ -406,16 +466,53 @@ export function ScanReceiptModal({
                     <span className="mx-1.5 text-emerald-600">·</span>
                     <span className="capitalize">{ocrConfidence} confidence</span>
                     <p className="text-emerald-800 mt-0.5">
-                      Review the pre-filled fields and adjust the deduction percentage if needed.
+                      Categorized under <strong className={activeCategoryVisual.accentText}>{category}</strong>. Review the live receipt slip below or edit fields on the right.
                     </p>
                   </div>
                 </div>
               )}
 
               {scanError && (
-                <div className="flex items-start gap-2.5 p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900">
-                  <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
-                  <span>{scanError}</span>
+                <div className="flex items-start justify-between gap-2.5 p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                    <span>{scanError}</span>
+                  </div>
+                  {quotaReached && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClose();
+                        onUpgradePlan();
+                      }}
+                      className="font-semibold text-red-900 underline underline-offset-2 shrink-0 cursor-pointer"
+                    >
+                      View Plans
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {showReceiptCard && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-slate-500 px-0.5">
+                    Structured Receipt Slip Preview
+                  </div>
+                  <ExtractedReceiptPreview
+                    vendor={vendor}
+                    date={date}
+                    amount={Number(amount) || 0}
+                    taxAmount={Number(taxAmount) || 0}
+                    currency={currency || 'USD'}
+                    category={category}
+                    deductiblePercent={Number(deductiblePercent) || 0}
+                    status={status}
+                    paymentMethod={paymentMethod}
+                    receiptNumber={receiptNumber}
+                    lineItemsSummary={lineItemsSummary}
+                    notes={notes}
+                    ocrConfidence={ocrConfidence}
+                  />
                 </div>
               )}
             </div>
@@ -585,8 +682,11 @@ export function ScanReceiptModal({
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Tax Line Reference
                   </label>
-                  <div className="px-3 py-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg">
-                    {CATEGORY_META[category].taxLineCode}
+                  <div
+                    className={`px-3 py-2 text-xs rounded-lg border flex items-center gap-2 ${activeCategoryVisual.surfaceTint} ${activeCategoryVisual.borderTint} ${activeCategoryVisual.accentText}`}
+                  >
+                    <ActiveCategoryIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate font-medium">{CATEGORY_META[category].taxLineCode}</span>
                   </div>
                 </div>
 

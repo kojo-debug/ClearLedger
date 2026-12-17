@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import {
   BarChart3,
+  CreditCard,
   Download,
   FileSpreadsheet,
   LogOut,
@@ -39,28 +40,40 @@ import {
   exportDetailedReceiptsCsv,
 } from './lib/exportReports';
 import { deleteLocalReceiptImage, saveLocalReceiptImage } from './lib/localImageStore';
+import {
+  getCurrentUsageMonth,
+  getPlanById,
+  type ClearLedgerPlan,
+} from './lib/pricingPlans';
 import { buildSampleReceipts } from './lib/sampleReceipts';
 import {
   sanitizeReceiptPayload,
+  type BillingCycle,
+  type PlanTier,
   type Receipt,
   type ReceiptFormValues,
   type UserProfile,
 } from './types/receipt';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ReceiptLedger3DScene } from './components/ReceiptLedger3DScene';
+import { LandingDashboardPreview } from './components/LandingDashboardPreview';
+import { PricingComparisonSection } from './components/PricingComparisonSection';
 import { DashboardView } from './components/DashboardView';
 import { ReceiptsLedgerView } from './components/ReceiptsLedgerView';
 import { TaxSummaryAndExportView } from './components/TaxSummaryAndExportView';
+import { BillingAndPlansView } from './components/BillingAndPlansView';
 import { ScanReceiptModal } from './components/ScanReceiptModal';
 import { ReceiptDetailDrawer } from './components/ReceiptDetailDrawer';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
-type NavTab = 'dashboard' | 'receipts' | 'tax-summary' | 'exports';
+type NavTab = 'dashboard' | 'receipts' | 'tax-summary' | 'exports' | 'billing';
 
 const TAB_LABELS: Record<NavTab, string> = {
   dashboard: 'Dashboard',
   receipts: 'Receipts Ledger',
   'tax-summary': 'Tax Summary',
   exports: 'Export Reports',
+  billing: 'Plans & Billing',
 };
 
 function ClearLedgerApp() {
@@ -86,6 +99,26 @@ function ClearLedgerApp() {
   const [selectedReceipt, setSelectedReceipt] = useState<Receipt | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
+  const [showMainPage, setShowMainPage] = useState(false);
+
+  const [stripeConfigured, setStripeConfigured] = useState(false);
+  const [landingBillingCycle, setLandingBillingCycle] = useState<BillingCycle>('monthly');
+  const [isBusyPlanId, setIsBusyPlanId] = useState<PlanTier | null>(null);
+  const [billingNotice, setBillingNotice] = useState<{
+    type: 'success' | 'error' | 'info';
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    fetch('/api/billing/config')
+      .then((r) => (r.ok ? r.json() : { stripeConfigured: false }))
+      .then((data: { stripeConfigured?: boolean }) => {
+        setStripeConfigured(Boolean(data?.stripeConfigured));
+      })
+      .catch(() => {
+        setStripeConfigured(false);
+      });
+  }, []);
 
   // Subscribe to Firebase Auth
   useEffect(() => {
@@ -97,6 +130,7 @@ function ClearLedgerApp() {
         setProfileReady(false);
         setAllReceipts([]);
         setReceiptsLoading(false);
+        setShowMainPage(false);
       }
     });
     return unsubscribe;
@@ -126,6 +160,10 @@ function ClearLedgerApp() {
             defaultTaxRate: 25,
             currency: 'USD',
             seededSample: false,
+            planTier: 'starter' as PlanTier,
+            billingCycle: 'monthly' as BillingCycle,
+            ocrScansThisMonth: 0,
+            ocrUsageMonth: getCurrentUsageMonth(),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
@@ -150,6 +188,72 @@ function ClearLedgerApp() {
       cancelled = true;
     };
   }, [authReady, user]);
+
+  // Verify Stripe checkout redirect when returning from Stripe
+  useEffect(() => {
+    if (!authReady || !user || !profileReady) return;
+    const params = new URLSearchParams(window.location.search);
+    const billingStatus = params.get('billing');
+    const sessionId = params.get('session_id');
+    if (!billingStatus) return;
+
+    window.history.replaceState({}, '', window.location.pathname);
+
+    if (billingStatus === 'cancelled') {
+      setShowMainPage(false);
+      setActiveTab('billing');
+      setBillingNotice({
+        type: 'info',
+        message: 'Checkout was cancelled. Your current plan was not changed.',
+      });
+      return;
+    }
+
+    if (billingStatus === 'success' && sessionId) {
+      setShowMainPage(false);
+      setActiveTab('billing');
+      (async () => {
+        try {
+          const token = await user.getIdToken();
+          const resp = await fetch('/api/billing/verify-session', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ sessionId }),
+          });
+          const data = (await resp.json()) as {
+            verified?: boolean;
+            planTier?: PlanTier;
+            billingCycle?: BillingCycle;
+            error?: string;
+          };
+          if (!resp.ok || !data.verified || !data.planTier) {
+            throw new Error(data.error || 'Could not verify payment session.');
+          }
+          const nextCycle: BillingCycle = data.billingCycle === 'annual' ? 'annual' : 'monthly';
+          await updateDoc(doc(db, 'users', user.uid), {
+            planTier: data.planTier,
+            billingCycle: nextCycle,
+            updatedAt: serverTimestamp(),
+          });
+          setProfile((prev) =>
+            prev ? { ...prev, planTier: data.planTier, billingCycle: nextCycle } : prev
+          );
+          setBillingNotice({
+            type: 'success',
+            message: `Payment verified. Your ${getPlanById(data.planTier).name} subscription is now active.`,
+          });
+        } catch (err: unknown) {
+          setBillingNotice({
+            type: 'error',
+            message: err instanceof Error ? err.message : 'Unable to confirm Stripe payment.',
+          });
+        }
+      })();
+    }
+  }, [authReady, user, profileReady]);
 
   // Live subscription to user's receipts subcollection
   const uid = user?.uid ?? null;
@@ -211,7 +315,11 @@ function ClearLedgerApp() {
         : '';
     const msg = err instanceof Error ? err.message : `Unable to sign in with ${providerLabel}.`;
 
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request' || msg.includes('popup-closed-by-user')) {
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      msg.includes('popup-closed-by-user')
+    ) {
       return null;
     }
     if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
@@ -234,6 +342,7 @@ function ClearLedgerApp() {
     setSigningInProvider('google');
     try {
       await signInWithPopup(auth, googleProvider);
+      setShowMainPage(false);
     } catch (err: unknown) {
       const formatted = formatAuthError(err, 'Google');
       if (formatted) setAuthError(formatted);
@@ -247,12 +356,25 @@ function ClearLedgerApp() {
     setSigningInProvider('github');
     try {
       await signInWithPopup(auth, githubProvider);
+      setShowMainPage(false);
     } catch (err: unknown) {
       const formatted = formatAuthError(err, 'GitHub');
       if (formatted) setAuthError(formatted);
     } finally {
       setSigningInProvider(null);
     }
+  };
+
+  const handleOpenMainPage = () => {
+    setMobileNavOpen(false);
+    setShowMainPage(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenDashboardFromMain = () => {
+    setActiveTab('dashboard');
+    setShowMainPage(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSignOut = async () => {
@@ -409,131 +531,338 @@ function ClearLedgerApp() {
     }
   };
 
+  const currentUsageMonth = getCurrentUsageMonth();
+  const activePlanTier: PlanTier = profile?.planTier || 'starter';
+  const activePlan = getPlanById(activePlanTier);
+  const scansUsedThisMonth =
+    profile?.ocrUsageMonth === currentUsageMonth ? Math.max(0, profile?.ocrScansThisMonth ?? 0) : 0;
+
+  const handleOcrScanSuccess = async () => {
+    if (!user) return;
+    const monthNow = getCurrentUsageMonth();
+    const nextCount =
+      profile?.ocrUsageMonth === monthNow ? (profile?.ocrScansThisMonth ?? 0) + 1 : 1;
+    try {
+      await updateDoc(doc(db, 'users', user.uid), {
+        ocrScansThisMonth: nextCount,
+        ocrUsageMonth: monthNow,
+        updatedAt: serverTimestamp(),
+      });
+      setProfile((prev) =>
+        prev ? { ...prev, ocrScansThisMonth: nextCount, ocrUsageMonth: monthNow } : prev
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+    }
+  };
+
+  const handleSelectPlan = async (plan: ClearLedgerPlan, cycle: BillingCycle) => {
+    if (!user) {
+      setActiveTab('billing');
+      await handleGoogleSignIn();
+      return;
+    }
+
+    setIsBusyPlanId(plan.id);
+    setBillingNotice(null);
+
+    try {
+      if (plan.id === 'starter' || !stripeConfigured) {
+        await updateDoc(doc(db, 'users', user.uid), {
+          planTier: plan.id,
+          billingCycle: cycle,
+          updatedAt: serverTimestamp(),
+        });
+        setProfile((prev) =>
+          prev ? { ...prev, planTier: plan.id, billingCycle: cycle } : prev
+        );
+        setShowMainPage(false);
+        setActiveTab('billing');
+        setBillingNotice({
+          type: plan.id === 'starter' ? 'success' : 'info',
+          message:
+            plan.id === 'starter'
+              ? 'Switched to Kepthat Starter ($0/mo · 12 AI OCR scans/month).'
+              : `Previewing ${plan.name} (${cycle}) in sandbox mode. Add STRIPE_SECRET_KEY in Settings > Secrets to charge live cards.`,
+        });
+        return;
+      }
+
+      const idToken = await user.getIdToken();
+      const resp = await fetch('/api/billing/create-checkout-session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ planTier: plan.id, billingCycle: cycle }),
+      });
+      const data = (await resp.json()) as { url?: string; error?: string };
+      if (!resp.ok || !data.url) {
+        throw new Error(data.error || 'Could not start checkout session.');
+      }
+      window.location.assign(data.url);
+    } catch (err: unknown) {
+      setBillingNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to update subscription.',
+      });
+    } finally {
+      setIsBusyPlanId(null);
+    }
+  };
+
   // Loading auth gate
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#eef2f7] flex items-center justify-center">
-        <div className="text-sm text-slate-500">Initializing ClearLedger...</div>
+      <div className="min-h-screen clearledger-3d-hero flex items-center justify-center">
+        <div className="text-sm text-slate-400">Initializing Kepthat...</div>
       </div>
     );
   }
 
-  // Unauthenticated Sign-In Screen
-  if (!user) {
+  // Main 3D Landing & Overview Page (shown before login, or when clicking "Kepthat" logo)
+  if (!user || showMainPage) {
     return (
-      <div className="min-h-screen bg-[#eef2f7] flex flex-col">
-        <header className="flex items-center justify-between gap-8 px-6 lg:px-12 py-4 bg-white border-b border-slate-200">
-          <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-            ClearLedger
-          </span>
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-            <a href="#workflow" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-              OCR Scanning
+      <div className="min-h-screen clearledger-3d-hero text-slate-50 flex flex-col">
+        {/* Top Bar Contract: 3 zones */}
+        <header className="sticky top-0 z-40 bg-[#090D16]/95 border-b border-slate-800/75">
+          <div className="max-w-7xl mx-auto h-16 px-6 lg:px-10 flex items-center justify-between gap-8">
+            <a
+              href="#top"
+              className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+            >
+              <img
+                src="/pwa-192x192.png"
+                alt="Kepthat logo"
+                className="w-7 h-7 rounded-md shrink-0"
+                referrerPolicy="no-referrer"
+              />
+              <span>Kepthat</span>
             </a>
-            <a href="#workflow" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-              Tax Categories
-            </a>
-            <a href="#workflow" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-              Monthly Reports
-            </a>
-            <a href="#workflow" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
-              Cloud Backup
-            </a>
-          </nav>
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={isSigningIn}
-            className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            {isSigningIn ? 'Signing in...' : 'Sign In'}
-          </button>
-        </header>
 
-        <main className="flex-1 max-w-6xl w-full mx-auto px-6 lg:px-12 py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-          <div className="lg:col-span-7 space-y-6">
-            <h1 className="text-4xl lg:text-5xl font-semibold tracking-tight text-slate-900 leading-[1.12] [text-wrap:balance]">
-              Turn a year of saved receipts into audit-ready tax deductions.
-            </h1>
-            <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-              Upload receipt photos for instant OCR extraction of vendors, dates, and totals.
-              Categorize deductions against Schedule C lines, track monthly spending trends, and
-              export clean spreadsheets anytime with encrypted cloud backup.
-            </p>
+            <nav
+              aria-label="Features"
+              className="hidden md:flex items-center gap-7 text-sm font-medium text-[#94A3B8]"
+            >
+              <a
+                href="#dashboard-preview"
+                className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                Live Dashboard
+              </a>
+              <a
+                href="#workflow"
+                className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                OCR Scanning
+              </a>
+              <a
+                href="#workflow"
+                className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                Tax Categories
+              </a>
+              <a
+                href="#pricing"
+                className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                Pricing
+              </a>
+            </nav>
 
-            {authError && (
-              <div className="p-3.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg max-w-md">
-                {authError}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-3 pt-2">
+            {user ? (
+              <button
+                type="button"
+                onClick={handleOpenDashboardFromMain}
+                className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Open Dashboard
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={handleGoogleSignIn}
                 disabled={isSigningIn}
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
-                {signingInProvider === 'google' ? 'Connecting Google...' : 'Continue with Google'}
+                {isSigningIn ? 'Signing in...' : 'Sign In'}
               </button>
-              <button
-                type="button"
-                onClick={handleGitHubSignIn}
-                disabled={isSigningIn}
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <svg
-                  className="w-4 h-4 shrink-0"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                  aria-hidden="true"
-                >
-                  <path
-                    fillRule="evenodd"
-                    clipRule="evenodd"
-                    d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
-                  />
-                </svg>
-                {signingInProvider === 'github' ? 'Connecting GitHub...' : 'Continue with GitHub'}
-              </button>
-              <div className="w-44">
-                <PWAInstallButton />
-              </div>
-            </div>
-            <p className="text-xs text-slate-500">
-              Private per-user cloud ledger · Instant CSV &amp; PDF exports
-            </p>
+            )}
           </div>
+        </header>
 
-          <div id="workflow" className="lg:col-span-5 bg-slate-900 text-slate-100 border border-slate-800 rounded-xl p-6 space-y-5">
-            <h2 className="text-sm font-semibold text-white pb-3 border-b border-slate-800">
-              Included in Your Workspace
-            </h2>
-            <div className="space-y-4">
-              <div>
-                <div className="text-sm font-medium text-emerald-400">01. Automated Receipt OCR</div>
-                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                  Drop photos or PDFs of receipts to extract vendor name, date, sales tax, line
-                  items, and suggested tax category automatically.
+        <main id="top" className="flex-1">
+          {/* Split Hero with Interactive 3D Receipt & Deduction Charts Scene */}
+          <section className="max-w-7xl mx-auto px-6 lg:px-10 pt-10 pb-12 lg:pt-12 lg:pb-14">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-8 items-center">
+              <div className="lg:col-span-6 space-y-6">
+                <p className="text-xs font-medium tracking-[0.14em] uppercase text-emerald-400">
+                  Automated Receipt OCR &amp; Tax Ledger
+                </p>
+
+                <h1 className="text-[clamp(2.25rem,4vw,3.5rem)] font-semibold tracking-tight text-white leading-[1.08] [text-wrap:balance]">
+                  Turn a year of saved receipts into audit-ready tax deductions.
+                </h1>
+
+                <p className="text-base sm:text-lg text-[#94A3B8] leading-relaxed max-w-xl">
+                  Upload receipt photos for instant OCR extraction of vendors, dates, and totals.
+                  Categorize deductions against Schedule C lines, track monthly spending trends, and
+                  export clean spreadsheets anytime with encrypted cloud backup.
+                </p>
+
+                {authError && (
+                  <div className="p-3.5 text-xs text-red-200 bg-red-950/60 border border-red-800/80 rounded-lg max-w-md">
+                    {authError}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3 pt-2">
+                  {user ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleOpenDashboardFromMain}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Open My Dashboard
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMainPage(false);
+                          setIsScanModalOpen(true);
+                        }}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Scan Receipt
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleGoogleSignIn}
+                        disabled={isSigningIn}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {signingInProvider === 'google'
+                          ? 'Connecting Google...'
+                          : 'Continue with Google'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleGitHubSignIn}
+                        disabled={isSigningIn}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        <svg
+                          className="w-4 h-4 shrink-0"
+                          viewBox="0 0 24 24"
+                          fill="currentColor"
+                          aria-hidden="true"
+                        >
+                          <path
+                            fillRule="evenodd"
+                            clipRule="evenodd"
+                            d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
+                          />
+                        </svg>
+                        {signingInProvider === 'github'
+                          ? 'Connecting GitHub...'
+                          : 'Continue with GitHub'}
+                      </button>
+                    </>
+                  )}
+                  <a
+                    href="#dashboard-preview"
+                    className="inline-flex items-center justify-center px-4 py-3 text-sm font-medium text-slate-200 hover:text-white border border-slate-700 hover:border-slate-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    View Dashboard Charts
+                  </a>
+                  <div className="w-44">
+                    <PWAInstallButton dark />
+                  </div>
+                </div>
+
+                <p className="text-xs text-[#94A3B8]">
+                  Private per-user cloud ledger · Schedule C categories · Instant CSV &amp; PDF exports
                 </p>
               </div>
-              <div className="pt-3 border-t border-slate-800">
-                <div className="text-sm font-medium text-blue-400">02. Monthly Deduction Dashboard</div>
-                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                  Inspect month-by-month gross vs. deductible expenses and estimated tax savings
-                  across the entire tax year.
-                </p>
-              </div>
-              <div className="pt-3 border-t border-slate-800">
-                <div className="text-sm font-medium text-teal-400">03. Cloud Backup &amp; Tax Exports</div>
-                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                  Every receipt is backed up to your private cloud ledger and exports cleanly to CSV,
-                  JSON, or printable tax summary reports.
-                </p>
+
+              <div className="lg:col-span-6">
+                <ReceiptLedger3DScene />
               </div>
             </div>
-          </div>
+          </section>
+
+          {/* Live Interactive Dashboard Preview with Bar & Pie Charts */}
+          <LandingDashboardPreview
+            year={currentYear}
+            onSignInPrompt={user ? handleOpenDashboardFromMain : handleGoogleSignIn}
+          />
+
+          {/* 3-Card Workspace Overview */}
+          <section id="workflow" className="border-t border-slate-800/80 bg-[#090D16]">
+            <div className="max-w-7xl mx-auto px-6 lg:px-10 py-14">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div className="rounded-xl p-6 bg-slate-900/55 border border-slate-800/85 hover:border-[#3B82F6]/50 transition-colors">
+                  <div className="text-sm font-semibold text-emerald-400">
+                    01. Automated Receipt OCR
+                  </div>
+                  <p className="text-xs sm:text-sm text-[#94A3B8] mt-2 leading-relaxed">
+                    Drop photos or PDFs of receipts to extract vendor name, date, sales tax, line
+                    items, and suggested tax category automatically.
+                  </p>
+                </div>
+
+                <div className="rounded-xl p-6 bg-slate-900/55 border border-slate-800/85 hover:border-[#3B82F6]/50 transition-colors">
+                  <div className="text-sm font-semibold text-[#60A5FA]">
+                    02. Monthly Deduction Dashboard
+                  </div>
+                  <p className="text-xs sm:text-sm text-[#94A3B8] mt-2 leading-relaxed">
+                    Inspect month-by-month gross vs. deductible expenses and estimated tax savings
+                    across the entire tax year.
+                  </p>
+                </div>
+
+                <div className="rounded-xl p-6 bg-slate-900/55 border border-slate-800/85 hover:border-[#3B82F6]/50 transition-colors">
+                  <div className="text-sm font-semibold text-teal-400">
+                    03. Cloud Backup &amp; Tax Exports
+                  </div>
+                  <p className="text-xs sm:text-sm text-[#94A3B8] mt-2 leading-relaxed">
+                    Every receipt is backed up to your private cloud ledger and exports cleanly to
+                    CSV, JSON, or printable tax summary reports.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Competitive Pricing & Market Comparison */}
+          <section id="pricing" className="border-t border-slate-800/80 bg-[#090D16]">
+            <div className="max-w-7xl mx-auto px-6 lg:px-10 py-14">
+              <PricingComparisonSection
+                variant="dark"
+                billingCycle={landingBillingCycle}
+                onChangeBillingCycle={setLandingBillingCycle}
+                currentPlanTier={user ? activePlanTier : undefined}
+                isBusyPlanId={isBusyPlanId}
+                stripeConfigured={stripeConfigured}
+                onSelectPlan={(plan) => void handleSelectPlan(plan, landingBillingCycle)}
+              />
+            </div>
+          </section>
         </main>
+
+        <footer className="border-t border-slate-800/80 bg-[#090D16]">
+          <div className="max-w-7xl mx-auto px-6 lg:px-10 py-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#94A3B8]">
+            <span>Kepthat · Encrypted Per-User Receipt &amp; Deduction Ledger</span>
+            <span>© {currentYear} Kepthat</span>
+          </div>
+        </footer>
+
         <OfflineIndicator />
       </div>
     );
@@ -543,16 +872,23 @@ function ClearLedgerApp() {
     <div className="min-h-screen bg-[#eef2f7] flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-60 lg:flex-col bg-slate-900 text-slate-100 border-r border-slate-800 shrink-0 no-print">
-        <div className="h-16 px-6 flex items-center gap-2.5 border-b border-slate-800">
-          <img
-            src="/pwa-192x192.png"
-            alt="ClearLedger logo"
-            className="w-7 h-7 rounded-md shrink-0"
-            referrerPolicy="no-referrer"
-          />
-          <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-            ClearLedger
-          </span>
+        <div className="h-16 px-4 flex items-center border-b border-slate-800">
+          <button
+            type="button"
+            onClick={handleOpenMainPage}
+            title="Return to Kepthat main page"
+            className="w-full px-2 py-1.5 flex items-center gap-2.5 rounded-lg hover:bg-slate-800 transition-colors text-left cursor-pointer"
+          >
+            <img
+              src="/pwa-192x192.png"
+              alt="Kepthat logo"
+              className="w-7 h-7 rounded-md shrink-0"
+              referrerPolicy="no-referrer"
+            />
+            <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+              Kepthat
+            </span>
+          </button>
         </div>
 
         <nav className="flex-1 p-4 space-y-1" aria-label="Main navigation">
@@ -607,9 +943,42 @@ function ClearLedgerApp() {
             <FileSpreadsheet className="w-4 h-4 shrink-0" />
             Export Reports
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('billing')}
+            className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'billing'
+                ? 'bg-emerald-600 text-white'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <CreditCard className="w-4 h-4 shrink-0" />
+            Plans &amp; Billing
+          </button>
         </nav>
 
         <div className="p-4 border-t border-slate-800 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('billing')}
+            className="w-full text-left rounded-lg bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 p-2.5 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-emerald-400">{activePlan.name}</span>
+              <span className="font-mono tabular-nums text-slate-300">
+                {scansUsedThisMonth}/{activePlan.ocrLimitPerMonth} OCR
+              </span>
+            </div>
+            <div className="w-full h-1.5 bg-slate-700 rounded-full overflow-hidden mt-1.5">
+              <div
+                className="h-full bg-emerald-500"
+                style={{
+                  width: `${Math.min(100, Math.round((scansUsedThisMonth / activePlan.ocrLimitPerMonth) * 100))}%`,
+                }}
+              />
+            </div>
+          </button>
           <div className="min-w-0">
             <div className="text-xs font-semibold text-white truncate">
               {profile?.businessName || user.displayName || 'Account'}
@@ -638,16 +1007,20 @@ function ClearLedgerApp() {
             onClick={() => setMobileNavOpen(false)}
           />
           <div className="relative w-64 bg-slate-900 text-slate-100 h-full border-r border-slate-800 flex flex-col z-10">
-            <div className="h-16 px-5 flex items-center justify-between border-b border-slate-800">
-              <div className="flex items-center gap-2">
+            <div className="h-16 px-4 flex items-center justify-between border-b border-slate-800">
+              <button
+                type="button"
+                onClick={handleOpenMainPage}
+                className="flex items-center gap-2 px-1.5 py-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+              >
                 <img
                   src="/pwa-192x192.png"
-                  alt="ClearLedger logo"
+                  alt="Kepthat logo"
                   className="w-6 h-6 rounded-md shrink-0"
                   referrerPolicy="no-referrer"
                 />
-                <span className="text-lg font-bold text-white">ClearLedger</span>
-              </div>
+                <span className="text-lg font-bold text-white">Kepthat</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
@@ -809,6 +1182,17 @@ function ClearLedgerApp() {
               onUpdateProfile={handleUpdateProfile}
             />
           )}
+
+          {activeTab === 'billing' && (
+            <BillingAndPlansView
+              profile={profile}
+              stripeConfigured={stripeConfigured}
+              billingNotice={billingNotice}
+              isBusyPlanId={isBusyPlanId}
+              onSelectPlan={handleSelectPlan}
+              onDismissNotice={() => setBillingNotice(null)}
+            />
+          )}
         </main>
       </div>
 
@@ -816,8 +1200,12 @@ function ClearLedgerApp() {
       <ScanReceiptModal
         isOpen={isScanModalOpen}
         defaultCurrency={activeCurrency}
+        planTier={activePlanTier}
+        scansUsedThisMonth={scansUsedThisMonth}
         onClose={() => setIsScanModalOpen(false)}
         onSaveReceipt={handleSaveReceipt}
+        onOcrScanSuccess={handleOcrScanSuccess}
+        onUpgradePlan={() => setActiveTab('billing')}
       />
 
       {/* Receipt Inspection & Edit Drawer */}
@@ -831,7 +1219,7 @@ function ClearLedgerApp() {
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 grid grid-cols-4 h-14 no-print"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 grid grid-cols-5 h-14 no-print"
       >
         <button
           type="button"
@@ -872,6 +1260,16 @@ function ClearLedgerApp() {
         >
           <FileSpreadsheet className="w-4 h-4" />
           <span>Exports</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('billing')}
+          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+            activeTab === 'billing' ? 'text-emerald-700' : 'text-slate-500'
+          }`}
+        >
+          <CreditCard className="w-4 h-4" />
+          <span>Plans</span>
         </button>
       </nav>
 

@@ -41,6 +41,29 @@
           "type": "boolean",
           "description": "Whether sample receipts have been loaded for this user."
         },
+        "planTier": {
+          "type": "string",
+          "description": "Active ClearLedger subscription tier.",
+          "enum": ["starter", "solo_pro", "business"],
+          "maxLength": 24
+        },
+        "billingCycle": {
+          "type": "string",
+          "description": "Selected subscription billing interval.",
+          "enum": ["monthly", "annual"],
+          "maxLength": 16
+        },
+        "ocrScansThisMonth": {
+          "type": "integer",
+          "description": "Number of AI OCR receipt scans performed in ocrUsageMonth."
+        },
+        "ocrUsageMonth": {
+          "type": "string",
+          "description": "Current OCR quota tracking month in YYYY-MM format.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

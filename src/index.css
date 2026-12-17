@@ -11,6 +11,7 @@
     font-family: var(--font-sans);
     color: #0f172a;
     background-color: #eef2f7;
+    scroll-behavior: smooth;
   }
 
   h1, h2, h3, h4 {
@@ -20,6 +21,14 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.clearledger-3d-hero {
+  background-color: #090D16;
+  background-image:
+    radial-gradient(ellipse 68% 52% at 74% 24%, rgba(59, 130, 246, 0.14), transparent 70%),
+    radial-gradient(ellipse 52% 40% at 18% 12%, rgba(16, 185, 129, 0.10), transparent 68%),
+    radial-gradient(ellipse 80% 45% at 50% 96%, rgba(15, 23, 42, 0.55), transparent 72%);
 }
 
 @media print {

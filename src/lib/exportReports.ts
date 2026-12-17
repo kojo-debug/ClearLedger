@@ -224,7 +224,7 @@ export function exportDetailedReceiptsCsv(
   );
 
   const csv = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
-  triggerDownload(`ClearLedger_${year}_Receipts_Ledger.csv`, csv, 'text/csv;charset=utf-8;');
+  triggerDownload(`Kepthat_${year}_Receipts_Ledger.csv`, csv, 'text/csv;charset=utf-8;');
 }
 
 export function exportCategorySummaryCsv(
@@ -255,7 +255,7 @@ export function exportCategorySummaryCsv(
   );
 
   const csv = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
-  triggerDownload(`ClearLedger_${year}_Tax_Category_Summary.csv`, csv, 'text/csv;charset=utf-8;');
+  triggerDownload(`Kepthat_${year}_Tax_Category_Summary.csv`, csv, 'text/csv;charset=utf-8;');
 }
 
 export function exportMonthlySummaryCsv(
@@ -285,7 +285,7 @@ export function exportMonthlySummaryCsv(
   );
 
   const csv = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
-  triggerDownload(`ClearLedger_${year}_Monthly_Summary.csv`, csv, 'text/csv;charset=utf-8;');
+  triggerDownload(`Kepthat_${year}_Monthly_Summary.csv`, csv, 'text/csv;charset=utf-8;');
 }
 
 export function exportJsonBackup(
@@ -320,7 +320,7 @@ export function exportJsonBackup(
   };
 
   triggerDownload(
-    `ClearLedger_${year}_Cloud_Backup.json`,
+    `Kepthat_${year}_Cloud_Backup.json`,
     JSON.stringify(payload, null, 2),
     'application/json;charset=utf-8;'
   );

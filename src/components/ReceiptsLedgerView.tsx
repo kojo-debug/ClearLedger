@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { CheckCircle2, Clock, Plus, Search, ArrowUpDown, Image as ImageIcon } from 'lucide-react';
-import { TAX_CATEGORIES, type Receipt, type ReceiptStatus } from '../types/receipt';
+import { CATEGORY_META, TAX_CATEGORIES, type Receipt, type ReceiptStatus } from '../types/receipt';
+import { getCategoryVisual } from '../lib/categoryStyles';
 import { formatCurrency } from '../lib/exportReports';
 
 interface ReceiptsLedgerViewProps {
@@ -79,9 +80,50 @@ export function ReceiptsLedgerView({
 
   const filteredGross = filtered.reduce((s, r) => s + r.amount, 0);
   const filteredDeductible = filtered.reduce((s, r) => s + r.deductibleAmount, 0);
+  const verifiedInScope = filtered.filter((r) => r.status === 'verified').length;
+  const reviewInScope = filtered.filter((r) => r.status === 'needs_review').length;
 
   return (
     <div className="space-y-4">
+      {/* Deep-Navy Ledger Summary Header */}
+      <div className="rounded-xl clearledger-3d-hero text-white border border-slate-800 px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-6">
+          <div>
+            <div className="text-[11px] text-slate-400">Filtered Receipts</div>
+            <div className="text-lg font-semibold font-mono tabular-nums text-white">
+              {filtered.length}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-400">Verified</div>
+            <div className="text-lg font-semibold font-mono tabular-nums text-emerald-400">
+              {verifiedInScope}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-400">Needs Review</div>
+            <div className="text-lg font-semibold font-mono tabular-nums text-amber-400">
+              {reviewInScope}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-slate-400">Deductible Total</div>
+            <div className="text-lg font-semibold font-mono tabular-nums text-blue-400">
+              {formatCurrency(filteredDeductible)}
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenScanModal}
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Add Receipt
+        </button>
+      </div>
+
       {/* Filter & Search Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -189,55 +231,72 @@ export function ReceiptsLedgerView({
           <>
             {/* Mobile Stacked Cards (< sm) */}
             <div className="sm:hidden divide-y divide-slate-100">
-              {filtered.map((r) => (
-                <div
-                  key={r.id}
-                  onClick={() => onSelectReceipt(r)}
-                  className="p-4 hover:bg-slate-50 flex items-start justify-between gap-3 cursor-pointer"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm font-medium text-slate-900 truncate">{r.vendor}</span>
-                      {r.hasLocalImage && (
-                        <ImageIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      )}
+              {filtered.map((r) => {
+                const visual = getCategoryVisual(r.category);
+                const CategoryIcon = visual.icon;
+                return (
+                  <div
+                    key={r.id}
+                    onClick={() => onSelectReceipt(r)}
+                    className="p-4 hover:bg-slate-50 flex items-start justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div
+                        className={`w-8 h-8 rounded-lg ${visual.iconBg} ${visual.iconText} border ${visual.borderTint} flex items-center justify-center shrink-0 mt-0.5`}
+                      >
+                        <CategoryIcon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-medium text-slate-900 truncate">{r.vendor}</span>
+                          {r.hasLocalImage && (
+                            <ImageIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-500 truncate">
+                          <span className="font-mono tabular-nums">{r.date}</span>
+                          <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                          <span className={`font-medium ${visual.accentText}`}>{r.category}</span>
+                        </div>
+                        <div className="text-xs">
+                          {r.status === 'verified' ? (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Verified
+                            </span>
+                          ) : r.status === 'needs_review' ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onQuickVerify(r);
+                              }}
+                              className="inline-flex items-center gap-1 text-amber-700 font-medium underline underline-offset-2"
+                            >
+                              <Clock className="w-3.5 h-3.5" />
+                              Approve
+                            </button>
+                          ) : (
+                            <span className="text-slate-500">Non-deductible</span>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500 truncate">
-                      <span className="font-mono tabular-nums">{r.date}</span> · {r.category}
-                    </div>
-                    <div className="text-xs">
-                      {r.status === 'verified' ? (
-                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Verified
-                        </span>
-                      ) : r.status === 'needs_review' ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onQuickVerify(r);
-                          }}
-                          className="inline-flex items-center gap-1 text-amber-700 font-medium underline underline-offset-2"
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                          Approve
-                        </button>
-                      ) : (
-                        <span className="text-slate-500">Non-deductible</span>
-                      )}
+                    <div className="text-right shrink-0">
+                      <div
+                        className={`text-sm font-mono tabular-nums font-semibold ${
+                          r.deductibleAmount > 0 ? 'text-emerald-700' : 'text-slate-400'
+                        }`}
+                      >
+                        {formatCurrency(r.deductibleAmount, r.currency)}
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                        of {formatCurrency(r.amount, r.currency)}
+                      </div>
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-sm font-mono tabular-nums font-semibold text-slate-900">
-                      {formatCurrency(r.deductibleAmount, r.currency)}
-                    </div>
-                    <div className="text-[11px] font-mono tabular-nums text-slate-500">
-                      of {formatCurrency(r.amount, r.currency)}
-                    </div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Desktop Data Table (>= sm) */}
@@ -291,68 +350,96 @@ export function ReceiptsLedgerView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {filtered.map((r) => (
-                    <tr
-                      key={r.id}
-                      onClick={() => onSelectReceipt(r)}
-                      className="hover:bg-slate-50 transition-colors cursor-pointer"
-                    >
-                      <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
-                        {r.date}
-                      </td>
-                      <td className="py-2.5 px-4 max-w-72">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-medium text-slate-900 truncate">{r.vendor}</span>
-                          {r.hasLocalImage && (
-                            <ImageIcon
-                              className="w-3.5 h-3.5 text-slate-400 shrink-0"
-                              aria-label="Has local receipt photo"
-                            />
-                          )}
-                        </div>
-                        {(r.notes || r.lineItemsSummary) && (
-                          <div className="text-xs text-slate-500 truncate">
-                            {r.notes || r.lineItemsSummary}
+                  {filtered.map((r) => {
+                    const visual = getCategoryVisual(r.category);
+                    const CategoryIcon = visual.icon;
+                    return (
+                      <tr
+                        key={r.id}
+                        onClick={() => onSelectReceipt(r)}
+                        className="hover:bg-slate-50 transition-colors cursor-pointer"
+                      >
+                        <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
+                          {r.date}
+                        </td>
+                        <td className="py-2.5 px-4 max-w-72">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-slate-900 truncate">{r.vendor}</span>
+                            {r.hasLocalImage && (
+                              <ImageIcon
+                                className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                                aria-label="Has local receipt photo"
+                              />
+                            )}
                           </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-700 whitespace-nowrap">
-                        {r.category}
-                      </td>
-                      <td className="py-2.5 px-4 text-xs whitespace-nowrap">
-                        {r.status === 'verified' ? (
-                          <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Verified
-                          </span>
-                        ) : r.status === 'needs_review' ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void onQuickVerify(r);
-                            }}
-                            title="Click to mark as Verified"
-                            className="inline-flex items-center gap-1.5 text-amber-700 font-medium hover:text-amber-900 underline underline-offset-2 cursor-pointer"
-                          >
-                            <Clock className="w-3.5 h-3.5" />
-                            Approve
-                          </button>
-                        ) : (
-                          <span className="text-slate-500">Non-deductible</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                        {formatCurrency(r.amount, r.currency)}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs text-slate-500 whitespace-nowrap">
-                        {r.deductiblePercent}%
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                        {formatCurrency(r.deductibleAmount, r.currency)}
-                      </td>
-                    </tr>
-                  ))}
+                          {(r.notes || r.lineItemsSummary) && (
+                            <div className="text-xs text-slate-500 truncate">
+                              {r.notes || r.lineItemsSummary}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`w-6 h-6 rounded-md ${visual.iconBg} ${visual.iconText} border ${visual.borderTint} inline-flex items-center justify-center shrink-0`}
+                            >
+                              <CategoryIcon className="w-3.5 h-3.5" />
+                            </span>
+                            <div>
+                              <div className={`font-medium ${visual.accentText}`}>{r.category}</div>
+                              <div className="text-[10px] text-slate-400">
+                                {CATEGORY_META[r.category]?.taxLineCode}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                          {r.status === 'verified' ? (
+                            <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Verified
+                            </span>
+                          ) : r.status === 'needs_review' ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onQuickVerify(r);
+                              }}
+                              title="Click to mark as Verified"
+                              className="inline-flex items-center gap-1.5 text-amber-700 font-medium hover:text-amber-900 underline underline-offset-2 cursor-pointer"
+                            >
+                              <Clock className="w-3.5 h-3.5" />
+                              Approve
+                            </button>
+                          ) : (
+                            <span className="text-slate-500">Non-deductible</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                          {formatCurrency(r.amount, r.currency)}
+                        </td>
+                        <td
+                          className={`py-2.5 px-4 text-right font-mono tabular-nums text-xs font-medium whitespace-nowrap ${
+                            r.deductiblePercent >= 75
+                              ? 'text-emerald-700'
+                              : r.deductiblePercent > 0
+                                ? 'text-amber-700'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {r.deductiblePercent}%
+                        </td>
+                        <td
+                          className={`py-2.5 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                            r.deductibleAmount > 0 ? 'text-emerald-700' : 'text-slate-400'
+                          }`}
+                        >
+                          {formatCurrency(r.deductibleAmount, r.currency)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

@@ -1,11 +1,19 @@
 import 'dotenv/config';
-import express from 'express';
+import crypto from 'crypto';
+import express, { type Request, type Response } from 'express';
+import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+const FIREBASE_PROJECT_ID = fs.existsSync(firebaseConfigPath)
+  ? (JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as { projectId?: string }).projectId || ''
+  : '';
 
 const ALLOWED_CATEGORIES = [
   'Office Supplies',
@@ -31,6 +39,150 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
 ]);
 
+type PaidPlanTier = 'solo_pro' | 'business';
+type BillingCycle = 'monthly' | 'annual';
+
+const SERVER_PLAN_CATALOG: Record<
+  PaidPlanTier,
+  Record<BillingCycle, { amountCents: number; interval: 'month' | 'year'; label: string; ocrLimit: number }>
+> = {
+  solo_pro: {
+    monthly: {
+      amountCents: 799,
+      interval: 'month',
+      label: 'Kepthat Solo Pro (Monthly)',
+      ocrLimit: 250,
+    },
+    annual: {
+      amountCents: 7788,
+      interval: 'year',
+      label: 'Kepthat Solo Pro (Annual)',
+      ocrLimit: 250,
+    },
+  },
+  business: {
+    monthly: {
+      amountCents: 1999,
+      interval: 'month',
+      label: 'Kepthat Business & CPA (Monthly)',
+      ocrLimit: 1000,
+    },
+    annual: {
+      amountCents: 19188,
+      interval: 'year',
+      label: 'Kepthat Business & CPA (Annual)',
+      ocrLimit: 1000,
+    },
+  },
+};
+
+const TIER_OCR_LIMITS: Record<'starter' | PaidPlanTier, number> = {
+  starter: 12,
+  solo_pro: 250,
+  business: 1000,
+};
+
+// Cached Google public X.509 certificates for Firebase Auth JWT verification
+let cachedCerts: Record<string, string> = {};
+let certsExpiresAt = 0;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (Date.now() < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+    return cachedCerts;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error('Failed to fetch Firebase token verification certificates.');
+  }
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  cachedCerts = (await resp.json()) as Record<string, string>;
+  certsExpiresAt = Date.now() + maxAgeSec * 1000;
+  return cachedCerts;
+}
+
+interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+}
+
+async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedFirebaseUser> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    throw new Error('Missing Authorization Bearer token.');
+  }
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed Firebase ID token.');
+  }
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf-8')) as {
+    alg?: string;
+    kid?: string;
+  };
+  const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+  };
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported token signing algorithm.');
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!payload.exp || payload.exp <= nowSec) {
+    throw new Error('Session token has expired. Please sign in again.');
+  }
+  if (!FIREBASE_PROJECT_ID || payload.aud !== FIREBASE_PROJECT_ID) {
+    throw new Error('Token audience mismatch.');
+  }
+  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
+    throw new Error('Token issuer mismatch.');
+  }
+  if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.length > 128) {
+    throw new Error('Invalid user subject claim.');
+  }
+
+  const certs = await getFirebasePublicCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    throw new Error('Signing certificate not found for token.');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const valid = verifier.verify(certPem, Buffer.from(sigB64, 'base64url'));
+  if (!valid) {
+    throw new Error('Invalid token signature.');
+  }
+
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : '',
+  };
+}
+
+function getSafeBaseUrl(req: Request): string {
+  const configured = process.env.APP_URL;
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured.replace(/\/+$/, '');
+  }
+  const rawProto = ((req.headers['x-forwarded-proto'] as string)?.split(',')[0] || req.protocol || 'http').trim().toLowerCase();
+  const proto = rawProto === 'https' ? 'https' : 'http';
+  const rawHost = ((req.headers['x-forwarded-host'] as string)?.split(',')[0] || req.headers.host || 'localhost:3000').trim();
+  const safeHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost) ? rawHost : 'localhost:3000';
+  return `${proto}://${safeHost}`;
+}
+
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -46,9 +198,62 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+// Per-UID in-memory monthly scan counter and verified paid tier cache
+const serverMonthlyScanCounts = new Map<string, { month: string; count: number }>();
+const serverVerifiedPlans = new Map<string, 'starter' | PaidPlanTier>();
+
+async function resolveAuthoritativeTier(
+  user: VerifiedFirebaseUser,
+  requestedTier?: 'starter' | PaidPlanTier
+): Promise<'starter' | PaidPlanTier> {
+  const stripeKey = process.env.STRIPE_SECRET_KEY;
+  if (!stripeKey) {
+    // Sandbox preview mode before Stripe secret is configured
+    return requestedTier === 'business' || requestedTier === 'solo_pro' ? requestedTier : 'starter';
+  }
+  const cached = serverVerifiedPlans.get(user.uid);
+  if (cached) return cached;
+
+  if (!user.email) return 'starter';
+  try {
+    const custResp = await fetch(
+      `https://api.stripe.com/v1/customers?email=${encodeURIComponent(user.email)}&limit=3`,
+      { headers: { Authorization: `Bearer ${stripeKey}` } }
+    );
+    if (!custResp.ok) return 'starter';
+    const custData = (await custResp.json()) as { data?: Array<{ id: string }> };
+    for (const cust of custData.data || []) {
+      const subResp = await fetch(
+        `https://api.stripe.com/v1/subscriptions?customer=${encodeURIComponent(cust.id)}&status=active&limit=5`,
+        { headers: { Authorization: `Bearer ${stripeKey}` } }
+      );
+      if (!subResp.ok) continue;
+      const subData = (await subResp.json()) as {
+        data?: Array<{ items?: { data?: Array<{ price?: { unit_amount?: number } }> } }>;
+      };
+      for (const sub of subData.data || []) {
+        const unitAmount = sub.items?.data?.[0]?.price?.unit_amount ?? 0;
+        if (unitAmount >= 1999) {
+          serverVerifiedPlans.set(user.uid, 'business');
+          return 'business';
+        }
+        if (unitAmount >= 799) {
+          serverVerifiedPlans.set(user.uid, 'solo_pro');
+          return 'solo_pro';
+        }
+      }
+    }
+  } catch {
+    // Default safely to starter on transient lookup failure
+  }
+  return 'starter';
+}
+
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   const PORT = Number(process.env.PORT) || 3000;
+  app.set('trust proxy', 1);
 
   app.use(express.json({ limit: '12mb' }));
 
@@ -56,12 +261,181 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/scan-receipt', async (req, res) => {
+  app.get('/api/billing/config', (_req, res) => {
+    res.json({
+      stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY),
+    });
+  });
+
+  app.post('/api/billing/create-checkout-session', async (req: Request, res: Response) => {
     try {
-      const { imageBase64, mimeType } = req.body as {
+      const user = await verifyFirebaseBearerToken(req);
+      const stripeKey = process.env.STRIPE_SECRET_KEY;
+      if (!stripeKey) {
+        res.status(503).json({
+          error:
+            'Stripe checkout is not configured yet. Add STRIPE_SECRET_KEY in Settings > Secrets to enable live card payments.',
+          stripeConfigured: false,
+        });
+        return;
+      }
+
+      const { planTier, billingCycle } = req.body as {
+        planTier?: string;
+        billingCycle?: string;
+      };
+
+      if (planTier !== 'solo_pro' && planTier !== 'business') {
+        res.status(400).json({ error: 'Invalid paid plan tier selected.' });
+        return;
+      }
+      const cycle: BillingCycle = billingCycle === 'annual' ? 'annual' : 'monthly';
+      const spec = SERVER_PLAN_CATALOG[planTier][cycle];
+      const baseUrl = getSafeBaseUrl(req);
+
+      const params = new URLSearchParams();
+      params.append('mode', 'subscription');
+      params.append('client_reference_id', user.uid);
+      if (user.email) {
+        params.append('customer_email', user.email);
+      }
+      params.append('success_url', `${baseUrl}/?billing=success&session_id={CHECKOUT_SESSION_ID}`);
+      params.append('cancel_url', `${baseUrl}/?billing=cancelled`);
+      params.append('line_items[0][quantity]', '1');
+      params.append('line_items[0][price_data][currency]', 'usd');
+      params.append('line_items[0][price_data][unit_amount]', String(spec.amountCents));
+      params.append('line_items[0][price_data][recurring][interval]', spec.interval);
+      params.append('line_items[0][price_data][product_data][name]', spec.label);
+      params.append(
+        'line_items[0][price_data][product_data][description]',
+        `Includes ${spec.ocrLimit} AI OCR receipt scans/month and full Schedule C tax exports.`
+      );
+      params.append('metadata[uid]', user.uid);
+      params.append('metadata[planTier]', planTier);
+      params.append('metadata[billingCycle]', cycle);
+
+      const stripeResp = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${stripeKey}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: params.toString(),
+      });
+
+      const stripeData = (await stripeResp.json()) as {
+        url?: string;
+        id?: string;
+        error?: { message?: string };
+      };
+
+      if (!stripeResp.ok || !stripeData.url) {
+        res.status(502).json({
+          error: stripeData.error?.message || 'Unable to start Stripe checkout session.',
+        });
+        return;
+      }
+
+      res.json({ url: stripeData.url, sessionId: stripeData.id });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Authentication required for billing.';
+      res.status(401).json({ error: message });
+    }
+  });
+
+  app.post('/api/billing/verify-session', async (req: Request, res: Response) => {
+    try {
+      const user = await verifyFirebaseBearerToken(req);
+      const stripeKey = process.env.STRIPE_SECRET_KEY;
+      if (!stripeKey) {
+        res.status(503).json({ error: 'Stripe billing is not configured on the server.' });
+        return;
+      }
+
+      const { sessionId } = req.body as { sessionId?: string };
+      if (!sessionId || typeof sessionId !== 'string' || !/^cs_[a-zA-Z0-9_]+$/.test(sessionId)) {
+        res.status(400).json({ error: 'Invalid Stripe session identifier.' });
+        return;
+      }
+
+      const stripeResp = await fetch(
+        `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${stripeKey}`,
+          },
+        }
+      );
+
+      const session = (await stripeResp.json()) as {
+        payment_status?: string;
+        client_reference_id?: string;
+        metadata?: { uid?: string; planTier?: string; billingCycle?: string };
+        error?: { message?: string };
+      };
+
+      if (!stripeResp.ok) {
+        res.status(502).json({ error: session.error?.message || 'Failed to verify payment.' });
+        return;
+      }
+
+      const ownerMatches =
+        session.client_reference_id === user.uid || session.metadata?.uid === user.uid;
+      if (!ownerMatches) {
+        res.status(403).json({ error: 'Payment session belongs to a different account.' });
+        return;
+      }
+
+      if (session.payment_status !== 'paid' && session.payment_status !== 'no_payment_required') {
+        res.status(402).json({ error: 'Payment has not completed yet.' });
+        return;
+      }
+
+      const planTier =
+        session.metadata?.planTier === 'business'
+          ? 'business'
+          : session.metadata?.planTier === 'solo_pro'
+            ? 'solo_pro'
+            : 'solo_pro';
+      const billingCycle: BillingCycle =
+        session.metadata?.billingCycle === 'annual' ? 'annual' : 'monthly';
+
+      serverVerifiedPlans.set(user.uid, planTier);
+      res.json({ verified: true, planTier, billingCycle });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unable to verify checkout session.';
+      res.status(401).json({ error: message });
+    }
+  });
+
+  app.post('/api/scan-receipt', async (req: Request, res: Response) => {
+    try {
+      const user = await verifyFirebaseBearerToken(req);
+
+      const { imageBase64, mimeType, planTier, clientMonthlyCount } = req.body as {
         imageBase64?: string;
         mimeType?: string;
+        planTier?: 'starter' | PaidPlanTier;
+        clientMonthlyCount?: number;
       };
+
+      const activeTier = await resolveAuthoritativeTier(user, planTier);
+      const monthlyLimit = TIER_OCR_LIMITS[activeTier];
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      const serverUsage = serverMonthlyScanCounts.get(user.uid);
+      const serverCount = serverUsage && serverUsage.month === currentMonth ? serverUsage.count : 0;
+      const effectiveCount = Math.max(
+        serverCount,
+        Number.isFinite(Number(clientMonthlyCount)) ? Number(clientMonthlyCount) : 0
+      );
+
+      if (effectiveCount >= monthlyLimit) {
+        res.status(402).json({
+          error: `Monthly OCR limit reached (${monthlyLimit} scans on ${activeTier.replace('_', ' ')}). Upgrade your plan for more AI scans or add the receipt manually.`,
+          quotaExceeded: true,
+        });
+        return;
+      }
 
       if (!imageBase64 || typeof imageBase64 !== 'string') {
         res.status(400).json({ error: 'Receipt image data is required.' });
@@ -223,6 +597,11 @@ Rules:
         ? parsed.confidence
         : 'medium';
 
+      serverMonthlyScanCounts.set(user.uid, {
+        month: currentMonth,
+        count: serverCount + 1,
+      });
+
       res.json({
         vendor: String(parsed.vendor || 'Unknown Vendor').slice(0, 140),
         date: dateMatch,
@@ -240,6 +619,10 @@ Rules:
     } catch (err: unknown) {
       console.error('Receipt OCR error:', err);
       const message = err instanceof Error ? err.message : 'Failed to scan receipt.';
+      if (message.includes('Authorization Bearer') || message.includes('token')) {
+        res.status(401).json({ error: message });
+        return;
+      }
       if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')) {
         res.status(403).json({
           error: 'Gemini API key is missing or invalid. Please check Settings > Secrets.',
@@ -259,7 +642,13 @@ Rules:
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        watch: null,
+        ws: { server: httpServer },
+        allowedHosts: true,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -286,8 +675,8 @@ Rules:
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ClearLedger server running on http://0.0.0.0:${PORT}`);
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Kepthat server running on http://0.0.0.0:${PORT}`);
   });
 }
 

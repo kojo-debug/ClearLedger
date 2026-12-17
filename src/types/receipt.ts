@@ -134,6 +134,9 @@ export interface ReceiptFormValues {
   hasLocalImage: boolean;
 }
 
+export type PlanTier = 'starter' | 'solo_pro' | 'business';
+export type BillingCycle = 'monthly' | 'annual';
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -142,6 +145,10 @@ export interface UserProfile {
   defaultTaxRate: number;
   currency: string;
   seededSample: boolean;
+  planTier?: PlanTier;
+  billingCycle?: BillingCycle;
+  ocrScansThisMonth?: number;
+  ocrUsageMonth?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
