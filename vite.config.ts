@@ -22,8 +22,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Kepthat — Smart Receipt & Tax Tracker',
-          short_name: 'Kepthat',
+          name: 'KepThat — Smart Receipt & Tax Tracker',
+          short_name: 'KepThat',
           description:
             'Track and categorize tax-deductible receipts with OCR scanning, monthly summaries, and tax exports.',
           theme_color: '#0f172a',

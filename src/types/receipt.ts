@@ -1,97 +1,221 @@
 export const TAX_CATEGORIES = [
-  'Office Supplies',
-  'Software & Cloud',
-  'Travel & Lodging',
-  'Meals & Entertainment',
-  'Equipment & Hardware',
-  'Professional Services',
   'Marketing & Advertising',
-  'Utilities & Internet',
   'Vehicle & Mileage',
+  'Commissions & Fees',
+  'Contract Labor (1099)',
+  'Equipment & Hardware',
+  'Business Insurance',
+  'Business Interest',
+  'Legal & Professional Services',
+  'Office Supplies',
+  'Rent & Lease',
+  'Repairs & Maintenance',
+  'Supplies & Materials',
+  'Taxes & Licenses',
+  'Travel & Lodging',
+  'Business Meals',
+  'Wages & Payroll',
+  'Software & Cloud',
+  'Local Rides & Transit',
   'Education & Training',
   'Other Business Expense',
+  'Home Office & Utilities',
+  'Entertainment',
 ] as const;
 
 export type TaxCategory = (typeof TAX_CATEGORIES)[number];
 
 export type ReceiptStatus = 'verified' | 'needs_review' | 'non_deductible';
 export type OcrConfidence = 'high' | 'medium' | 'low' | 'manual';
+export type EquipmentTreatment = 'none' | 'de_minimis' | 'depreciate';
+export type VehicleDeductionMethod = 'unset' | 'mileage' | 'actual';
 
 export interface CategoryMeta {
   name: TaxCategory;
   taxLineCode: string;
+  taxLineNumber: string;
   defaultDeductiblePercent: number;
   guidance: string;
 }
 
 export const CATEGORY_META: Record<TaxCategory, CategoryMeta> = {
-  'Office Supplies': {
-    name: 'Office Supplies',
-    taxLineCode: 'Schedule C · Line 18',
-    defaultDeductiblePercent: 100,
-    guidance: 'Stationery, postage, shipping materials, and workspace consumables.',
-  },
-  'Software & Cloud': {
-    name: 'Software & Cloud',
-    taxLineCode: 'Schedule C · Line 18 / 27a',
-    defaultDeductiblePercent: 100,
-    guidance: 'Monthly SaaS tools, hosting plans, domains, and business apps.',
-  },
-  'Travel & Lodging': {
-    name: 'Travel & Lodging',
-    taxLineCode: 'Schedule C · Line 24a',
-    defaultDeductiblePercent: 100,
-    guidance: 'Flights, train tickets, hotels, and business transit fares.',
-  },
-  'Meals & Entertainment': {
-    name: 'Meals & Entertainment',
-    taxLineCode: 'Schedule C · Line 24b',
-    defaultDeductiblePercent: 50,
-    guidance: 'Client or travel business meals (generally 50% deductible).',
-  },
-  'Equipment & Hardware': {
-    name: 'Equipment & Hardware',
-    taxLineCode: 'Schedule C · Line 13 / 22',
-    defaultDeductiblePercent: 100,
-    guidance: 'Computers, displays, peripherals, and work equipment.',
-  },
-  'Professional Services': {
-    name: 'Professional Services',
-    taxLineCode: 'Schedule C · Line 17',
-    defaultDeductiblePercent: 100,
-    guidance: 'Bookkeeping, legal counsel, contractors, and advisory fees.',
-  },
   'Marketing & Advertising': {
     name: 'Marketing & Advertising',
     taxLineCode: 'Schedule C · Line 8',
+    taxLineNumber: '8',
     defaultDeductiblePercent: 100,
-    guidance: 'Online ad spend, print collateral, and promotional outreach.',
-  },
-  'Utilities & Internet': {
-    name: 'Utilities & Internet',
-    taxLineCode: 'Schedule C · Line 25',
-    defaultDeductiblePercent: 100,
-    guidance: 'Business internet service, phone lines, and office power.',
+    guidance: 'Online ads, print collateral, sponsorships, and promotional outreach.',
   },
   'Vehicle & Mileage': {
     name: 'Vehicle & Mileage',
     taxLineCode: 'Schedule C · Line 9',
+    taxLineNumber: '9',
     defaultDeductiblePercent: 100,
-    guidance: 'Work-related fuel, parking fees, tolls, and auto upkeep.',
+    guidance: 'Standard IRS mileage or actual fuel, parking, tolls, and upkeep (times business-use %).',
+  },
+  'Commissions & Fees': {
+    name: 'Commissions & Fees',
+    taxLineCode: 'Schedule C · Line 10',
+    taxLineNumber: '10',
+    defaultDeductiblePercent: 100,
+    guidance: 'Payment processing fees, platform commissions, and referral fees.',
+  },
+  'Contract Labor (1099)': {
+    name: 'Contract Labor (1099)',
+    taxLineCode: 'Schedule C · Line 11',
+    taxLineNumber: '11',
+    defaultDeductiblePercent: 100,
+    guidance: 'Independent contractors and freelancers (track payees >= $2,000 for 1099-NEC).',
+  },
+  'Equipment & Hardware': {
+    name: 'Equipment & Hardware',
+    taxLineCode: 'Schedule C · Line 13',
+    taxLineNumber: '13',
+    defaultDeductiblePercent: 100,
+    guidance: 'Computers, monitors, cameras, and work gear (flag > $2,500 for de minimis vs. depreciation).',
+  },
+  'Business Insurance': {
+    name: 'Business Insurance',
+    taxLineCode: 'Schedule C · Line 15',
+    taxLineNumber: '15',
+    defaultDeductiblePercent: 100,
+    guidance: 'General liability, E&O, cyber, and commercial business insurance.',
+  },
+  'Business Interest': {
+    name: 'Business Interest',
+    taxLineCode: 'Schedule C · Line 16',
+    taxLineNumber: '16',
+    defaultDeductiblePercent: 100,
+    guidance: 'Business loan, line of credit, or commercial mortgage interest.',
+  },
+  'Legal & Professional Services': {
+    name: 'Legal & Professional Services',
+    taxLineCode: 'Schedule C · Line 17',
+    taxLineNumber: '17',
+    defaultDeductiblePercent: 100,
+    guidance: 'CPA, tax preparation, legal counsel, and formal advisory fees.',
+  },
+  'Office Supplies': {
+    name: 'Office Supplies',
+    taxLineCode: 'Schedule C · Line 18',
+    taxLineNumber: '18',
+    defaultDeductiblePercent: 100,
+    guidance: 'Stationery, postage, shipping labels, and workspace consumables.',
+  },
+  'Rent & Lease': {
+    name: 'Rent & Lease',
+    taxLineCode: 'Schedule C · Line 20',
+    taxLineNumber: '20',
+    defaultDeductiblePercent: 100,
+    guidance: 'Coworking desk leases, studio rent, and leased equipment.',
+  },
+  'Repairs & Maintenance': {
+    name: 'Repairs & Maintenance',
+    taxLineCode: 'Schedule C · Line 21',
+    taxLineNumber: '21',
+    defaultDeductiblePercent: 100,
+    guidance: 'Equipment repair, hardware servicing, and office upkeep.',
+  },
+  'Supplies & Materials': {
+    name: 'Supplies & Materials',
+    taxLineCode: 'Schedule C · Line 22',
+    taxLineNumber: '22',
+    defaultDeductiblePercent: 100,
+    guidance: 'Project materials, packaging, and non-office job supplies.',
+  },
+  'Taxes & Licenses': {
+    name: 'Taxes & Licenses',
+    taxLineCode: 'Schedule C · Line 23',
+    taxLineNumber: '23',
+    defaultDeductiblePercent: 100,
+    guidance: 'City business licenses, state filings, and regulatory permits.',
+  },
+  'Travel & Lodging': {
+    name: 'Travel & Lodging',
+    taxLineCode: 'Schedule C · Line 24a',
+    taxLineNumber: '24a',
+    defaultDeductiblePercent: 100,
+    guidance: 'Out-of-town airfare, rail, and hotel lodging (split hotel meals/incidentals separately).',
+  },
+  'Business Meals': {
+    name: 'Business Meals',
+    taxLineCode: 'Schedule C · Line 24b',
+    taxLineNumber: '24b',
+    defaultDeductiblePercent: 50,
+    guidance: 'Qualifying client or travel meals (50% deductible; requires attendees & purpose).',
+  },
+  'Wages & Payroll': {
+    name: 'Wages & Payroll',
+    taxLineCode: 'Schedule C · Line 26',
+    taxLineNumber: '26',
+    defaultDeductiblePercent: 100,
+    guidance: 'W-2 employee wages and payroll salaries.',
+  },
+  'Software & Cloud': {
+    name: 'Software & Cloud',
+    taxLineCode: 'Schedule C · Part V / Line 27b',
+    taxLineNumber: '27b',
+    defaultDeductiblePercent: 100,
+    guidance: 'SaaS subscriptions, cloud hosting, domains, and productivity apps.',
+  },
+  'Local Rides & Transit': {
+    name: 'Local Rides & Transit',
+    taxLineCode: 'Schedule C · Part V / Line 27b',
+    taxLineNumber: '27b',
+    defaultDeductiblePercent: 100,
+    guidance: 'Local Uber/Lyft rides, taxis, subway fares, and work transit.',
   },
   'Education & Training': {
     name: 'Education & Training',
-    taxLineCode: 'Schedule C · Line 27a',
+    taxLineCode: 'Schedule C · Part V / Line 27b',
+    taxLineNumber: '27b',
     defaultDeductiblePercent: 100,
-    guidance: 'Courses, industry summits, technical books, and workshops.',
+    guidance: 'Workshops, industry conferences, and skill-maintaining courses.',
   },
   'Other Business Expense': {
     name: 'Other Business Expense',
-    taxLineCode: 'Schedule C · Line 27a',
+    taxLineCode: 'Schedule C · Part V / Line 27b',
+    taxLineNumber: '27b',
     defaultDeductiblePercent: 100,
-    guidance: 'Coworking day passes, merchant fees, and miscellaneous costs.',
+    guidance: 'Bank charges, coworking day passes, and miscellaneous business costs.',
+  },
+  'Home Office & Utilities': {
+    name: 'Home Office & Utilities',
+    taxLineCode: 'Schedule C · Line 30',
+    taxLineNumber: '30',
+    defaultDeductiblePercent: 100,
+    guidance: 'Business internet, phone, and home office utilities (apply business-use %).',
+  },
+  Entertainment: {
+    name: 'Entertainment',
+    taxLineCode: 'Non-Deductible · 0%',
+    taxLineNumber: 'N/A',
+    defaultDeductiblePercent: 0,
+    guidance: 'Client event tickets, golf, shows, and recreation (0% deductible under IRS rules).',
   },
 };
+
+export function normalizeTaxCategory(raw?: string): TaxCategory {
+  if (raw && (TAX_CATEGORIES as readonly string[]).includes(raw)) {
+    return raw as TaxCategory;
+  }
+  switch (raw) {
+    case 'Meals & Entertainment':
+      return 'Business Meals';
+    case 'Professional Services':
+      return 'Legal & Professional Services';
+    case 'Utilities & Internet':
+      return 'Home Office & Utilities';
+    default:
+      return 'Other Business Expense';
+  }
+}
+
+export function getIrsMileageRateCents(dateIso: string): number {
+  if (dateIso.startsWith('2025-')) return 70.0;
+  if (dateIso >= '2026-07-01') return 76.0;
+  return 72.5;
+}
 
 export interface Receipt {
   id: string;
@@ -102,17 +226,31 @@ export interface Receipt {
   month: number;
   amount: number;
   taxAmount: number;
+  tipAmount: number;
   currency: string;
+  exchangeRate: number;
+  homeCurrency: string;
+  convertedAmount: number;
   category: TaxCategory;
   deductiblePercent: number;
   deductibleAmount: number;
+  businessUsePercent: number;
   status: ReceiptStatus;
   paymentMethod: string;
   receiptNumber: string;
+  businessPurpose: string;
+  mealAttendees: string;
+  contractorName: string;
+  equipmentTreatment: EquipmentTreatment;
+  inServiceDate: string;
   notes: string;
   lineItemsSummary: string;
   ocrConfidence: OcrConfidence;
   hasLocalImage: boolean;
+  cloudImageUrl: string;
+  cloudImagePath: string;
+  cloudImageSynced: boolean;
+  isSample: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -122,16 +260,57 @@ export interface ReceiptFormValues {
   date: string;
   amount: number;
   taxAmount: number;
+  tipAmount?: number;
   currency: string;
+  exchangeRate?: number;
+  homeCurrency?: string;
   category: TaxCategory;
   deductiblePercent: number;
+  businessUsePercent?: number;
   status: ReceiptStatus;
   paymentMethod: string;
   receiptNumber: string;
+  businessPurpose?: string;
+  mealAttendees?: string;
+  contractorName?: string;
+  equipmentTreatment?: EquipmentTreatment;
+  inServiceDate?: string;
   notes: string;
   lineItemsSummary: string;
   ocrConfidence: OcrConfidence;
   hasLocalImage: boolean;
+  cloudImageUrl?: string;
+  cloudImagePath?: string;
+  cloudImageSynced?: boolean;
+  isSample?: boolean;
+}
+
+export interface MileageLogEntry {
+  id: string;
+  ownerId: string;
+  date: string;
+  taxYear: number;
+  month: number;
+  origin: string;
+  destination: string;
+  purpose: string;
+  miles: number;
+  businessUsePercent: number;
+  rateCentsPerMile: number;
+  deductibleAmount: number;
+  isSample: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MileageLogFormValues {
+  date: string;
+  origin: string;
+  destination: string;
+  purpose: string;
+  miles: number;
+  businessUsePercent: number;
+  isSample?: boolean;
 }
 
 export type PlanTier = 'starter' | 'solo_pro' | 'business';
@@ -149,6 +328,12 @@ export interface UserProfile {
   billingCycle?: BillingCycle;
   ocrScansThisMonth?: number;
   ocrUsageMonth?: string;
+  vehicleDeductionMethod?: VehicleDeductionMethod;
+  vehicleBusinessUsePercent?: number;
+  homeOfficeBusinessUsePercent?: number;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  subscriptionStatus?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -168,6 +353,7 @@ export interface MonthlySummary {
 export interface CategorySummary {
   category: TaxCategory;
   taxLineCode: string;
+  taxLineNumber: string;
   receiptCount: number;
   grossAmount: number;
   deductibleAmount: number;
@@ -205,27 +391,65 @@ export function sanitizeReceiptPayload(
     0,
     Math.min(10_000_000, Math.round((Number(form.taxAmount) || 0) * 100) / 100)
   );
+  const tipAmount = Math.max(
+    0,
+    Math.min(10_000_000, Math.round((Number(form.tipAmount) || 0) * 100) / 100)
+  );
+
+  const currency = (form.currency || 'USD').trim().toUpperCase().slice(0, 10) || 'USD';
+  const homeCurrency = (form.homeCurrency || 'USD').trim().toUpperCase().slice(0, 10) || 'USD';
+  const rawRate = Number(form.exchangeRate);
+  const exchangeRate =
+    currency === homeCurrency
+      ? 1
+      : Number.isFinite(rawRate) && rawRate > 0 && rawRate <= 10000
+        ? Math.round(rawRate * 10000) / 10000
+        : 1;
+  const convertedAmount = Math.round(amount * exchangeRate * 100) / 100;
+
+  const category = normalizeTaxCategory(form.category);
 
   const status: ReceiptStatus = ['verified', 'needs_review', 'non_deductible'].includes(form.status)
     ? form.status
-    : 'verified';
+    : 'needs_review';
+
+  const businessUsePercent = Math.max(
+    0,
+    Math.min(100, Math.round(Number(form.businessUsePercent ?? 100) || 0))
+  );
 
   const deductiblePercent =
-    status === 'non_deductible'
+    status === 'non_deductible' || category === 'Entertainment'
       ? 0
       : Math.max(0, Math.min(100, Math.round(Number(form.deductiblePercent) || 0)));
 
-  const deductibleAmount = Math.round(amount * (deductiblePercent / 100) * 100) / 100;
-
-  const category: TaxCategory = (TAX_CATEGORIES as readonly string[]).includes(form.category)
-    ? form.category
-    : 'Other Business Expense';
+  const deductibleAmount = Math.round(convertedAmount * (deductiblePercent / 100) * 100) / 100;
 
   const ocrConfidence: OcrConfidence = ['high', 'medium', 'low', 'manual'].includes(form.ocrConfidence)
     ? form.ocrConfidence
     : 'manual';
 
+  const equipmentTreatment: EquipmentTreatment =
+    form.equipmentTreatment === 'de_minimis' || form.equipmentTreatment === 'depreciate'
+      ? form.equipmentTreatment
+      : 'none';
+
+  const inServiceDate =
+    form.inServiceDate && DATE_PATTERN.test(form.inServiceDate) ? form.inServiceDate : '';
+
   const vendor = (form.vendor || 'Unnamed Vendor').trim().slice(0, 140) || 'Unnamed Vendor';
+  const businessPurpose = (form.businessPurpose || form.notes || '').trim().slice(0, 300);
+  const mealAttendees = (form.mealAttendees || '').trim().slice(0, 240);
+  const contractorName =
+    category === 'Contract Labor (1099)'
+      ? (form.contractorName || vendor).trim().slice(0, 140)
+      : (form.contractorName || '').trim().slice(0, 140);
+
+  const cloudImageUrl =
+    typeof form.cloudImageUrl === 'string' && /^https:\/\//i.test(form.cloudImageUrl.trim())
+      ? form.cloudImageUrl.trim().slice(0, 1200)
+      : '';
+  const cloudImagePath = (form.cloudImagePath || '').trim().slice(0, 260);
 
   return {
     ownerId,
@@ -235,16 +459,73 @@ export function sanitizeReceiptPayload(
     month,
     amount,
     taxAmount,
-    currency: (form.currency || 'USD').trim().toUpperCase().slice(0, 10) || 'USD',
+    tipAmount,
+    currency,
+    exchangeRate,
+    homeCurrency,
+    convertedAmount,
     category,
     deductiblePercent,
     deductibleAmount,
+    businessUsePercent,
     status,
     paymentMethod: (form.paymentMethod || '').trim().slice(0, 50),
     receiptNumber: (form.receiptNumber || '').trim().slice(0, 60),
+    businessPurpose,
+    mealAttendees,
+    contractorName,
+    equipmentTreatment,
+    inServiceDate,
     notes: (form.notes || '').trim().slice(0, 500),
     lineItemsSummary: (form.lineItemsSummary || '').trim().slice(0, 400),
     ocrConfidence,
     hasLocalImage: Boolean(form.hasLocalImage),
+    cloudImageUrl,
+    cloudImagePath,
+    cloudImageSynced: Boolean(form.cloudImageSynced && cloudImageUrl),
+    isSample: Boolean(form.isSample),
+  };
+}
+
+export function sanitizeMileageLogPayload(
+  ownerId: string,
+  form: MileageLogFormValues
+): Omit<MileageLogEntry, 'id' | 'createdAt' | 'updatedAt'> {
+  const safeDate = DATE_PATTERN.test(form.date)
+    ? form.date
+    : new Date().toISOString().slice(0, 10);
+  const parsedYear = Number(safeDate.slice(0, 4));
+  const parsedMonth = Number(safeDate.slice(5, 7));
+  const taxYear =
+    Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+      ? parsedYear
+      : new Date().getFullYear();
+  const month =
+    Number.isInteger(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12
+      ? parsedMonth
+      : 1;
+
+  const miles = Math.max(0, Math.min(200_000, Math.round((Number(form.miles) || 0) * 10) / 10));
+  const businessUsePercent = Math.max(
+    0,
+    Math.min(100, Math.round(Number(form.businessUsePercent ?? 100) || 0))
+  );
+  const rateCentsPerMile = getIrsMileageRateCents(safeDate);
+  const deductibleAmount =
+    Math.round(miles * (rateCentsPerMile / 100) * (businessUsePercent / 100) * 100) / 100;
+
+  return {
+    ownerId,
+    date: safeDate,
+    taxYear,
+    month,
+    origin: (form.origin || '').trim().slice(0, 120) || 'Home Office',
+    destination: (form.destination || '').trim().slice(0, 120) || 'Client Site',
+    purpose: (form.purpose || '').trim().slice(0, 240) || 'Business travel',
+    miles,
+    businessUsePercent,
+    rateCentsPerMile,
+    deductibleAmount,
+    isSample: Boolean(form.isSample),
   };
 }

@@ -44,6 +44,14 @@ service cloud.firestore {
       return cycle in ['monthly', 'annual'];
     }
 
+    function isValidVehicleMethod(method) {
+      return method in ['unset', 'mileage', 'actual'];
+    }
+
+    function isValidEquipmentTreatment(t) {
+      return t in ['none', 'de_minimis', 'depreciate'];
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll([
@@ -54,6 +62,8 @@ service cloud.firestore {
         'uid', 'email', 'displayName', 'businessName',
         'defaultTaxRate', 'currency', 'seededSample',
         'planTier', 'billingCycle', 'ocrScansThisMonth', 'ocrUsageMonth',
+        'vehicleDeductionMethod', 'vehicleBusinessUsePercent', 'homeOfficeBusinessUsePercent',
+        'stripeCustomerId', 'stripeSubscriptionId', 'subscriptionStatus',
         'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.uid) &&
@@ -69,23 +79,43 @@ service cloud.firestore {
       (!('billingCycle' in data) || (data.billingCycle is string && data.billingCycle.size() <= 16 && isValidBillingCycle(data.billingCycle))) &&
       (!('ocrScansThisMonth' in data) || (data.ocrScansThisMonth is int && data.ocrScansThisMonth >= 0 && data.ocrScansThisMonth <= 100000)) &&
       (!('ocrUsageMonth' in data) || (data.ocrUsageMonth is string && data.ocrUsageMonth.size() == 7 && data.ocrUsageMonth.matches('^\\d{4}-\\d{2}$'))) &&
+      (!('vehicleDeductionMethod' in data) || (data.vehicleDeductionMethod is string && data.vehicleDeductionMethod.size() <= 16 && isValidVehicleMethod(data.vehicleDeductionMethod))) &&
+      (!('vehicleBusinessUsePercent' in data) || (data.vehicleBusinessUsePercent is int && data.vehicleBusinessUsePercent >= 0 && data.vehicleBusinessUsePercent <= 100)) &&
+      (!('homeOfficeBusinessUsePercent' in data) || (data.homeOfficeBusinessUsePercent is int && data.homeOfficeBusinessUsePercent >= 0 && data.homeOfficeBusinessUsePercent <= 100)) &&
+      (!('stripeCustomerId' in data) || (data.stripeCustomerId is string && data.stripeCustomerId.size() <= 128)) &&
+      (!('stripeSubscriptionId' in data) || (data.stripeSubscriptionId is string && data.stripeSubscriptionId.size() <= 128)) &&
+      (!('subscriptionStatus' in data) || (data.subscriptionStatus is string && data.subscriptionStatus.size() <= 32)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
 
     function isValidCategory(cat) {
       return cat in [
-        'Office Supplies',
-        'Software & Cloud',
-        'Travel & Lodging',
-        'Meals & Entertainment',
-        'Equipment & Hardware',
-        'Professional Services',
         'Marketing & Advertising',
-        'Utilities & Internet',
         'Vehicle & Mileage',
+        'Commissions & Fees',
+        'Contract Labor (1099)',
+        'Equipment & Hardware',
+        'Business Insurance',
+        'Business Interest',
+        'Legal & Professional Services',
+        'Office Supplies',
+        'Rent & Lease',
+        'Repairs & Maintenance',
+        'Supplies & Materials',
+        'Taxes & Licenses',
+        'Travel & Lodging',
+        'Business Meals',
+        'Wages & Payroll',
+        'Software & Cloud',
+        'Local Rides & Transit',
         'Education & Training',
-        'Other Business Expense'
+        'Other Business Expense',
+        'Home Office & Utilities',
+        'Entertainment',
+        'Meals & Entertainment',
+        'Professional Services',
+        'Utilities & Internet'
       ];
     }
 
@@ -108,11 +138,15 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'ownerId', 'vendor', 'date', 'taxYear', 'month',
-        'amount', 'taxAmount', 'currency', 'category',
-        'deductiblePercent', 'deductibleAmount', 'status',
-        'paymentMethod', 'receiptNumber', 'notes',
-        'lineItemsSummary', 'ocrConfidence', 'hasLocalImage',
-        'createdAt', 'updatedAt'
+        'amount', 'taxAmount', 'tipAmount', 'currency',
+        'exchangeRate', 'homeCurrency', 'convertedAmount',
+        'category', 'deductiblePercent', 'deductibleAmount', 'businessUsePercent',
+        'status', 'paymentMethod', 'receiptNumber',
+        'businessPurpose', 'mealAttendees', 'contractorName',
+        'equipmentTreatment', 'inServiceDate',
+        'notes', 'lineItemsSummary', 'ocrConfidence',
+        'hasLocalImage', 'cloudImageUrl', 'cloudImagePath', 'cloudImageSynced',
+        'isSample', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.ownerId) &&
       data.ownerId == userId &&
@@ -123,17 +157,62 @@ service cloud.firestore {
       data.month is int && data.month >= 1 && data.month <= 12 &&
       data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
       data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 10000000 &&
+      (!('tipAmount' in data) || (data.tipAmount is number && data.tipAmount >= 0 && data.tipAmount <= 10000000)) &&
       data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10 &&
+      (!('exchangeRate' in data) || (data.exchangeRate is number && data.exchangeRate > 0 && data.exchangeRate <= 10000)) &&
+      (!('homeCurrency' in data) || (data.homeCurrency is string && data.homeCurrency.size() >= 1 && data.homeCurrency.size() <= 10)) &&
+      (!('convertedAmount' in data) || (data.convertedAmount is number && data.convertedAmount >= 0 && data.convertedAmount <= 100000000)) &&
       data.category is string && data.category.size() <= 60 && isValidCategory(data.category) &&
       data.deductiblePercent is int && data.deductiblePercent >= 0 && data.deductiblePercent <= 100 &&
-      data.deductibleAmount is number && data.deductibleAmount >= 0 && data.deductibleAmount <= 10000000 &&
+      data.deductibleAmount is number && data.deductibleAmount >= 0 && data.deductibleAmount <= 100000000 &&
+      (!('businessUsePercent' in data) || (data.businessUsePercent is int && data.businessUsePercent >= 0 && data.businessUsePercent <= 100)) &&
       data.status is string && data.status.size() <= 24 && isValidStatus(data.status) &&
       data.paymentMethod is string && data.paymentMethod.size() <= 50 &&
       data.receiptNumber is string && data.receiptNumber.size() <= 60 &&
+      (!('businessPurpose' in data) || (data.businessPurpose is string && data.businessPurpose.size() <= 300)) &&
+      (!('mealAttendees' in data) || (data.mealAttendees is string && data.mealAttendees.size() <= 240)) &&
+      (!('contractorName' in data) || (data.contractorName is string && data.contractorName.size() <= 140)) &&
+      (!('equipmentTreatment' in data) || (data.equipmentTreatment is string && data.equipmentTreatment.size() <= 24 && isValidEquipmentTreatment(data.equipmentTreatment))) &&
+      (!('inServiceDate' in data) || (data.inServiceDate is string && (data.inServiceDate == '' || (data.inServiceDate.size() == 10 && data.inServiceDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))))) &&
       data.notes is string && data.notes.size() <= 500 &&
       data.lineItemsSummary is string && data.lineItemsSummary.size() <= 400 &&
       data.ocrConfidence is string && data.ocrConfidence.size() <= 16 && isValidConfidence(data.ocrConfidence) &&
       data.hasLocalImage is bool &&
+      (!('cloudImageUrl' in data) || (data.cloudImageUrl is string && data.cloudImageUrl.size() <= 1200)) &&
+      (!('cloudImagePath' in data) || (data.cloudImagePath is string && data.cloudImagePath.size() <= 260)) &&
+      (!('cloudImageSynced' in data) || (data.cloudImageSynced is bool)) &&
+      (!('isSample' in data) || (data.isSample is bool)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMileageLogEntry(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'date', 'taxYear', 'month',
+        'origin', 'destination', 'purpose',
+        'miles', 'businessUsePercent', 'rateCentsPerMile',
+        'deductibleAmount', 'isSample', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'date', 'taxYear', 'month',
+        'origin', 'destination', 'purpose',
+        'miles', 'businessUsePercent', 'rateCentsPerMile',
+        'deductibleAmount', 'isSample', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      data.taxYear is int && data.taxYear >= 2000 && data.taxYear <= 2100 &&
+      data.month is int && data.month >= 1 && data.month <= 12 &&
+      data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 120 &&
+      data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 120 &&
+      data.purpose is string && data.purpose.size() >= 1 && data.purpose.size() <= 240 &&
+      data.miles is number && data.miles >= 0 && data.miles <= 200000 &&
+      data.businessUsePercent is int && data.businessUsePercent >= 0 && data.businessUsePercent <= 100 &&
+      data.rateCentsPerMile is number && data.rateCentsPerMile >= 0 && data.rateCentsPerMile <= 500 &&
+      data.deductibleAmount is number && data.deductibleAmount >= 0 && data.deductibleAmount <= 1000000 &&
+      data.isSample is bool &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -157,13 +236,17 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Action: Update tax preferences or sample seeding flag
+          // Action: Update tax preferences, vehicle election, or sample seeding flag
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'businessName', 'defaultTaxRate', 'currency', 'seededSample', 'updatedAt'
+            'displayName', 'businessName', 'defaultTaxRate', 'currency', 'seededSample',
+            'vehicleDeductionMethod', 'vehicleBusinessUsePercent', 'homeOfficeBusinessUsePercent',
+            'updatedAt'
           ]) ||
-          // Action: Update subscription plan or monthly OCR scan usage counter
+          // Action: Update subscription plan, Stripe metadata, or monthly OCR scan usage counter
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'planTier', 'billingCycle', 'ocrScansThisMonth', 'ocrUsageMonth', 'updatedAt'
+            'planTier', 'billingCycle', 'ocrScansThisMonth', 'ocrUsageMonth',
+            'stripeCustomerId', 'stripeSubscriptionId', 'subscriptionStatus',
+            'updatedAt'
           ])
         );
 
@@ -189,16 +272,50 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
-            // Action: Edit receipt details, categorization, or verification status
+            // Action: Edit receipt details, CPA fields, cloud backup, or verification status
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'vendor', 'date', 'taxYear', 'month', 'amount', 'taxAmount',
-              'currency', 'category', 'deductiblePercent', 'deductibleAmount',
-              'status', 'paymentMethod', 'receiptNumber', 'notes',
-              'lineItemsSummary', 'ocrConfidence', 'hasLocalImage', 'updatedAt'
+              'vendor', 'date', 'taxYear', 'month',
+              'amount', 'taxAmount', 'tipAmount', 'currency',
+              'exchangeRate', 'homeCurrency', 'convertedAmount',
+              'category', 'deductiblePercent', 'deductibleAmount', 'businessUsePercent',
+              'status', 'paymentMethod', 'receiptNumber',
+              'businessPurpose', 'mealAttendees', 'contractorName',
+              'equipmentTreatment', 'inServiceDate',
+              'notes', 'lineItemsSummary', 'ocrConfidence',
+              'hasLocalImage', 'cloudImageUrl', 'cloudImagePath', 'cloudImageSynced',
+              'isSample', 'updatedAt'
             ])
           );
 
         allow delete: if isValidId(userId) && isValidId(receiptId) && isOwner(userId);
+      }
+
+      match /mileageLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) &&
+          isValidId(logId) &&
+          isOwner(userId) &&
+          isValidMileageLogEntry(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) &&
+          isValidId(logId) &&
+          isOwner(userId) &&
+          isValidMileageLogEntry(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'date', 'taxYear', 'month', 'origin', 'destination', 'purpose',
+            'miles', 'businessUsePercent', 'rateCentsPerMile', 'deductibleAmount',
+            'isSample', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(logId) && isOwner(userId);
       }
     }
   }

@@ -11,22 +11,38 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
-const FIREBASE_PROJECT_ID = fs.existsSync(firebaseConfigPath)
-  ? (JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as { projectId?: string }).projectId || ''
-  : '';
+const firebaseConfigRaw = fs.existsSync(firebaseConfigPath)
+  ? (JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    })
+  : {};
+const FIREBASE_PROJECT_ID = firebaseConfigRaw.projectId || '';
+const FIREBASE_DATABASE_ID = firebaseConfigRaw.firestoreDatabaseId || '(default)';
 
 const ALLOWED_CATEGORIES = [
-  'Office Supplies',
-  'Software & Cloud',
-  'Travel & Lodging',
-  'Meals & Entertainment',
-  'Equipment & Hardware',
-  'Professional Services',
   'Marketing & Advertising',
-  'Utilities & Internet',
   'Vehicle & Mileage',
+  'Commissions & Fees',
+  'Contract Labor (1099)',
+  'Equipment & Hardware',
+  'Business Insurance',
+  'Business Interest',
+  'Legal & Professional Services',
+  'Office Supplies',
+  'Rent & Lease',
+  'Repairs & Maintenance',
+  'Supplies & Materials',
+  'Taxes & Licenses',
+  'Travel & Lodging',
+  'Business Meals',
+  'Wages & Payroll',
+  'Software & Cloud',
+  'Local Rides & Transit',
   'Education & Training',
   'Other Business Expense',
+  'Home Office & Utilities',
+  'Entertainment',
 ] as const;
 
 const ALLOWED_MIME_TYPES = new Set([
@@ -40,6 +56,7 @@ const ALLOWED_MIME_TYPES = new Set([
 ]);
 
 type PaidPlanTier = 'solo_pro' | 'business';
+type PlanTier = 'starter' | PaidPlanTier;
 type BillingCycle = 'monthly' | 'annual';
 
 const SERVER_PLAN_CATALOG: Record<
@@ -50,13 +67,13 @@ const SERVER_PLAN_CATALOG: Record<
     monthly: {
       amountCents: 799,
       interval: 'month',
-      label: 'Kepthat Solo Pro (Monthly)',
+      label: 'KepThat Solo Pro (Monthly)',
       ocrLimit: 250,
     },
     annual: {
       amountCents: 7788,
       interval: 'year',
-      label: 'Kepthat Solo Pro (Annual)',
+      label: 'KepThat Solo Pro (Annual)',
       ocrLimit: 250,
     },
   },
@@ -64,23 +81,78 @@ const SERVER_PLAN_CATALOG: Record<
     monthly: {
       amountCents: 1999,
       interval: 'month',
-      label: 'Kepthat Business & CPA (Monthly)',
+      label: 'KepThat Business & CPA (Monthly)',
       ocrLimit: 1000,
     },
     annual: {
       amountCents: 19188,
       interval: 'year',
-      label: 'Kepthat Business & CPA (Annual)',
+      label: 'KepThat Business & CPA (Annual)',
       ocrLimit: 1000,
     },
   },
 };
 
-const TIER_OCR_LIMITS: Record<'starter' | PaidPlanTier, number> = {
+const TIER_OCR_LIMITS: Record<PlanTier, number> = {
   starter: 12,
   solo_pro: 250,
   business: 1000,
 };
+
+// Durable Stripe webhook billing ledger so webhook events survive restarts
+interface BillingEntitlementRecord {
+  uid: string;
+  email: string;
+  planTier: PlanTier;
+  billingCycle: BillingCycle;
+  subscriptionStatus: string;
+  stripeCustomerId: string;
+  stripeSubscriptionId: string;
+  updatedAt: string;
+}
+
+const DATA_DIR = path.resolve(__dirname, '.data');
+const BILLING_STATE_FILE = path.join(DATA_DIR, 'stripe-billing-state.json');
+
+function loadBillingStore(): Record<string, BillingEntitlementRecord> {
+  try {
+    if (!fs.existsSync(BILLING_STATE_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(BILLING_STATE_FILE, 'utf-8')) as Record<
+      string,
+      BillingEntitlementRecord
+    >;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveBillingRecord(record: BillingEntitlementRecord) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const store = loadBillingStore();
+    if (record.uid) store[`uid:${record.uid}`] = record;
+    if (record.stripeCustomerId) store[`cust:${record.stripeCustomerId}`] = record;
+    if (record.email) store[`email:${record.email.toLowerCase()}`] = record;
+    fs.writeFileSync(BILLING_STATE_FILE, JSON.stringify(store, null, 2), 'utf-8');
+  } catch (err) {
+    console.warn('Could not persist billing ledger file:', err);
+  }
+}
+
+function lookupBillingRecord(
+  uid: string,
+  email?: string,
+  customerId?: string
+): BillingEntitlementRecord | null {
+  const store = loadBillingStore();
+  if (uid && store[`uid:${uid}`]) return store[`uid:${uid}`];
+  if (customerId && store[`cust:${customerId}`]) return store[`cust:${customerId}`];
+  if (email && store[`email:${email.toLowerCase()}`]) return store[`email:${email.toLowerCase()}`];
+  return null;
+}
 
 // Cached Google public X.509 certificates for Firebase Auth JWT verification
 let cachedCerts: Record<string, string> = {};
@@ -107,6 +179,7 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
 interface VerifiedFirebaseUser {
   uid: string;
   email: string;
+  idToken: string;
 }
 
 async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedFirebaseUser> {
@@ -130,7 +203,6 @@ async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedFirebase
     iss?: string;
     sub?: string;
     exp?: number;
-    iat?: number;
     email?: string;
   };
 
@@ -168,7 +240,144 @@ async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedFirebase
   return {
     uid: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : '',
+    idToken: token,
   };
+}
+
+// Firestore REST API helpers using the user's verified ID token (enforces firestore.rules)
+interface FirestoreProfileSnapshot {
+  planTier: PlanTier;
+  billingCycle: BillingCycle;
+  ocrScansThisMonth: number;
+  ocrUsageMonth: string;
+  stripeCustomerId: string;
+  stripeSubscriptionId: string;
+  subscriptionStatus: string;
+}
+
+type FirestoreValue =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { booleanValue: boolean };
+
+function extractFsString(fields: Record<string, FirestoreValue> | undefined, key: string): string {
+  const val = fields?.[key];
+  return val && 'stringValue' in val ? val.stringValue : '';
+}
+
+function extractFsInt(fields: Record<string, FirestoreValue> | undefined, key: string): number {
+  const val = fields?.[key];
+  if (!val) return 0;
+  if ('integerValue' in val) return Number(val.integerValue) || 0;
+  return 0;
+}
+
+async function readFirestoreUserProfile(
+  uid: string,
+  idToken: string
+): Promise<FirestoreProfileSnapshot | null> {
+  if (!FIREBASE_PROJECT_ID) return null;
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/users/${encodeURIComponent(uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!resp.ok) return null;
+    const docData = (await resp.json()) as { fields?: Record<string, FirestoreValue> };
+    const fields = docData.fields;
+    const rawTier = extractFsString(fields, 'planTier');
+    const planTier: PlanTier =
+      rawTier === 'business' || rawTier === 'solo_pro' ? rawTier : 'starter';
+    const rawCycle = extractFsString(fields, 'billingCycle');
+    const billingCycle: BillingCycle = rawCycle === 'annual' ? 'annual' : 'monthly';
+    return {
+      planTier,
+      billingCycle,
+      ocrScansThisMonth: Math.max(0, extractFsInt(fields, 'ocrScansThisMonth')),
+      ocrUsageMonth: extractFsString(fields, 'ocrUsageMonth'),
+      stripeCustomerId: extractFsString(fields, 'stripeCustomerId'),
+      stripeSubscriptionId: extractFsString(fields, 'stripeSubscriptionId'),
+      subscriptionStatus: extractFsString(fields, 'subscriptionStatus'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeFirestoreUserFields(
+  uid: string,
+  idToken: string,
+  updates: Partial<{
+    planTier: PlanTier;
+    billingCycle: BillingCycle;
+    ocrScansThisMonth: number;
+    ocrUsageMonth: string;
+    stripeCustomerId: string;
+    stripeSubscriptionId: string;
+    subscriptionStatus: string;
+  }>
+): Promise<boolean> {
+  if (!FIREBASE_PROJECT_ID) return false;
+  const fsFields: Record<string, FirestoreValue> = {};
+  const fieldPaths: string[] = [];
+
+  if (updates.planTier !== undefined) {
+    fsFields.planTier = { stringValue: updates.planTier };
+    fieldPaths.push('planTier');
+  }
+  if (updates.billingCycle !== undefined) {
+    fsFields.billingCycle = { stringValue: updates.billingCycle };
+    fieldPaths.push('billingCycle');
+  }
+  if (updates.ocrScansThisMonth !== undefined) {
+    fsFields.ocrScansThisMonth = { integerValue: String(Math.max(0, Math.round(updates.ocrScansThisMonth))) };
+    fieldPaths.push('ocrScansThisMonth');
+  }
+  if (updates.ocrUsageMonth !== undefined) {
+    fsFields.ocrUsageMonth = { stringValue: updates.ocrUsageMonth };
+    fieldPaths.push('ocrUsageMonth');
+  }
+  if (updates.stripeCustomerId !== undefined) {
+    fsFields.stripeCustomerId = { stringValue: updates.stripeCustomerId.slice(0, 128) };
+    fieldPaths.push('stripeCustomerId');
+  }
+  if (updates.stripeSubscriptionId !== undefined) {
+    fsFields.stripeSubscriptionId = { stringValue: updates.stripeSubscriptionId.slice(0, 128) };
+    fieldPaths.push('stripeSubscriptionId');
+  }
+  if (updates.subscriptionStatus !== undefined) {
+    fsFields.subscriptionStatus = { stringValue: updates.subscriptionStatus.slice(0, 32) };
+    fieldPaths.push('subscriptionStatus');
+  }
+
+  if (fieldPaths.length === 0) return true;
+
+  try {
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents:commit`;
+    const docName = `projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents/users/${uid}`;
+    const resp = await fetch(commitUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: docName,
+              fields: fsFields,
+            },
+            updateMask: { fieldPaths },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ],
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
 }
 
 function getSafeBaseUrl(req: Request): string {
@@ -198,55 +407,187 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-// Per-UID in-memory monthly scan counter and verified paid tier cache
-const serverMonthlyScanCounts = new Map<string, { month: string; count: number }>();
-const serverVerifiedPlans = new Map<string, 'starter' | PaidPlanTier>();
+// Correctly classify Stripe subscription tier taking billing interval + metadata into account
+// Fixes the bug where Solo Pro Annual ($77.88 = 7788 cents) previously matched >= 1999 (Business)
+function classifyStripeSubscription(sub: {
+  status?: string;
+  metadata?: { planTier?: string; billingCycle?: string };
+  items?: {
+    data?: Array<{
+      price?: {
+        unit_amount?: number;
+        recurring?: { interval?: string };
+      };
+    }>;
+  };
+}): { planTier: PlanTier; billingCycle: BillingCycle; status: string } {
+  const status = sub.status || 'active';
+  const isEntitled = status === 'active' || status === 'trialing';
+  const metaTier = sub.metadata?.planTier;
+  const price = sub.items?.data?.[0]?.price;
+  const interval = price?.recurring?.interval === 'year' ? 'year' : 'month';
+  const billingCycle: BillingCycle =
+    sub.metadata?.billingCycle === 'annual' || interval === 'year' ? 'annual' : 'monthly';
+  const unitAmount = price?.unit_amount ?? 0;
 
-async function resolveAuthoritativeTier(
+  if (!isEntitled) {
+    return { planTier: 'starter', billingCycle, status };
+  }
+  if (metaTier === 'business' || metaTier === 'solo_pro') {
+    return { planTier: metaTier, billingCycle, status };
+  }
+  if (interval === 'year') {
+    if (unitAmount >= 19188) return { planTier: 'business', billingCycle: 'annual', status };
+    if (unitAmount >= 7788) return { planTier: 'solo_pro', billingCycle: 'annual', status };
+    return { planTier: 'starter', billingCycle: 'annual', status };
+  }
+  if (unitAmount >= 1999) return { planTier: 'business', billingCycle: 'monthly', status };
+  if (unitAmount >= 799) return { planTier: 'solo_pro', billingCycle: 'monthly', status };
+  return { planTier: 'starter', billingCycle: 'monthly', status };
+}
+
+function verifyStripeWebhookSignature(
+  rawBody: Buffer,
+  signatureHeader: string | undefined,
+  secret: string
+): boolean {
+  if (!signatureHeader || !secret) return false;
+  const pairs = signatureHeader.split(',').map((part) => part.trim());
+  let timestamp = '';
+  const signatures: string[] = [];
+  for (const part of pairs) {
+    const [k, v] = part.split('=');
+    if (k === 't' && v) timestamp = v;
+    if (k === 'v1' && v) signatures.push(v);
+  }
+  if (!timestamp || signatures.length === 0) return false;
+
+  const tsNum = Number(timestamp);
+  if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
+    return false;
+  }
+
+  const signedPayload = `${timestamp}.${rawBody.toString('utf-8')}`;
+  const expected = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
+  const expectedBuf = Buffer.from(expected, 'hex');
+
+  return signatures.some((sig) => {
+    try {
+      const sigBuf = Buffer.from(sig, 'hex');
+      return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
+    } catch {
+      return false;
+    }
+  });
+}
+
+// In-memory monthly scan counter fallback (paired with Firestore persistence)
+const serverMonthlyScanCounts = new Map<string, { month: string; count: number }>();
+const fxRateCache = new Map<string, { rate: number; date: string }>();
+
+async function resolveAuthoritativeBilling(
   user: VerifiedFirebaseUser,
-  requestedTier?: 'starter' | PaidPlanTier
-): Promise<'starter' | PaidPlanTier> {
+  fsProfile: FirestoreProfileSnapshot | null,
+  requestedTier?: PlanTier
+): Promise<{
+  planTier: PlanTier;
+  billingCycle: BillingCycle;
+  subscriptionStatus: string;
+  stripeCustomerId: string;
+  stripeSubscriptionId: string;
+}> {
   const stripeKey = process.env.STRIPE_SECRET_KEY;
   if (!stripeKey) {
-    // Sandbox preview mode before Stripe secret is configured
-    return requestedTier === 'business' || requestedTier === 'solo_pro' ? requestedTier : 'starter';
+    const tier =
+      fsProfile?.planTier && fsProfile.planTier !== 'starter'
+        ? fsProfile.planTier
+        : requestedTier === 'business' || requestedTier === 'solo_pro'
+          ? requestedTier
+          : 'starter';
+    return {
+      planTier: tier,
+      billingCycle: fsProfile?.billingCycle || 'monthly',
+      subscriptionStatus: 'sandbox',
+      stripeCustomerId: fsProfile?.stripeCustomerId || '',
+      stripeSubscriptionId: fsProfile?.stripeSubscriptionId || '',
+    };
   }
-  const cached = serverVerifiedPlans.get(user.uid);
-  if (cached) return cached;
 
-  if (!user.email) return 'starter';
-  try {
-    const custResp = await fetch(
-      `https://api.stripe.com/v1/customers?email=${encodeURIComponent(user.email)}&limit=3`,
-      { headers: { Authorization: `Bearer ${stripeKey}` } }
-    );
-    if (!custResp.ok) return 'starter';
-    const custData = (await custResp.json()) as { data?: Array<{ id: string }> };
-    for (const cust of custData.data || []) {
-      const subResp = await fetch(
-        `https://api.stripe.com/v1/subscriptions?customer=${encodeURIComponent(cust.id)}&status=active&limit=5`,
+  // 1. Check webhook-persisted entitlement first
+  const webhookRec = lookupBillingRecord(user.uid, user.email, fsProfile?.stripeCustomerId);
+  if (webhookRec) {
+    return {
+      planTier: webhookRec.planTier,
+      billingCycle: webhookRec.billingCycle,
+      subscriptionStatus: webhookRec.subscriptionStatus,
+      stripeCustomerId: webhookRec.stripeCustomerId,
+      stripeSubscriptionId: webhookRec.stripeSubscriptionId,
+    };
+  }
+
+  // 2. Query Stripe Subscriptions API if customer exists by email
+  if (user.email) {
+    try {
+      const custResp = await fetch(
+        `https://api.stripe.com/v1/customers?email=${encodeURIComponent(user.email)}&limit=3`,
         { headers: { Authorization: `Bearer ${stripeKey}` } }
       );
-      if (!subResp.ok) continue;
-      const subData = (await subResp.json()) as {
-        data?: Array<{ items?: { data?: Array<{ price?: { unit_amount?: number } }> } }>;
-      };
-      for (const sub of subData.data || []) {
-        const unitAmount = sub.items?.data?.[0]?.price?.unit_amount ?? 0;
-        if (unitAmount >= 1999) {
-          serverVerifiedPlans.set(user.uid, 'business');
-          return 'business';
-        }
-        if (unitAmount >= 799) {
-          serverVerifiedPlans.set(user.uid, 'solo_pro');
-          return 'solo_pro';
+      if (custResp.ok) {
+        const custData = (await custResp.json()) as { data?: Array<{ id: string }> };
+        for (const cust of custData.data || []) {
+          const subResp = await fetch(
+            `https://api.stripe.com/v1/subscriptions?customer=${encodeURIComponent(cust.id)}&limit=5`,
+            { headers: { Authorization: `Bearer ${stripeKey}` } }
+          );
+          if (!subResp.ok) continue;
+          const subData = (await subResp.json()) as {
+            data?: Array<{
+              id: string;
+              status?: string;
+              metadata?: { planTier?: string; billingCycle?: string };
+              items?: {
+                data?: Array<{
+                  price?: { unit_amount?: number; recurring?: { interval?: string } };
+                }>;
+              };
+            }>;
+          };
+          for (const sub of subData.data || []) {
+            const classified = classifyStripeSubscription(sub);
+            if (classified.planTier !== 'starter') {
+              saveBillingRecord({
+                uid: user.uid,
+                email: user.email,
+                planTier: classified.planTier,
+                billingCycle: classified.billingCycle,
+                subscriptionStatus: classified.status,
+                stripeCustomerId: cust.id,
+                stripeSubscriptionId: sub.id,
+                updatedAt: new Date().toISOString(),
+              });
+              return {
+                planTier: classified.planTier,
+                billingCycle: classified.billingCycle,
+                subscriptionStatus: classified.status,
+                stripeCustomerId: cust.id,
+                stripeSubscriptionId: sub.id,
+              };
+            }
+          }
         }
       }
+    } catch {
+      // Fall back to Firestore stored state or starter on transient Stripe API outage
     }
-  } catch {
-    // Default safely to starter on transient lookup failure
   }
-  return 'starter';
+
+  return {
+    planTier: fsProfile?.planTier || 'starter',
+    billingCycle: fsProfile?.billingCycle || 'monthly',
+    subscriptionStatus: fsProfile?.subscriptionStatus || 'free',
+    stripeCustomerId: fsProfile?.stripeCustomerId || '',
+    stripeSubscriptionId: fsProfile?.stripeSubscriptionId || '',
+  };
 }
 
 async function startServer() {
@@ -254,6 +595,122 @@ async function startServer() {
   const httpServer = http.createServer(app);
   const PORT = Number(process.env.PORT) || 3000;
   app.set('trust proxy', 1);
+
+  // Stripe Webhook MUST receive raw Buffer BEFORE express.json()
+  app.post(
+    '/api/billing/webhook',
+    express.raw({ type: 'application/json', limit: '2mb' }),
+    async (req: Request, res: Response) => {
+      const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+      const stripeKey = process.env.STRIPE_SECRET_KEY;
+      const sigHeader = req.headers['stripe-signature'] as string | undefined;
+
+      if (!webhookSecret) {
+        res.status(503).json({ error: 'STRIPE_WEBHOOK_SECRET is not configured.' });
+        return;
+      }
+
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+      if (!verifyStripeWebhookSignature(rawBody, sigHeader, webhookSecret)) {
+        res.status(400).json({ error: 'Invalid Stripe webhook signature.' });
+        return;
+      }
+
+      try {
+        const event = JSON.parse(rawBody.toString('utf-8')) as {
+          id?: string;
+          type?: string;
+          data?: { object?: Record<string, unknown> };
+        };
+        const obj = event.data?.object || {};
+
+        if (event.type === 'checkout.session.completed') {
+          const metadata = (obj.metadata || {}) as {
+            uid?: string;
+            planTier?: string;
+            billingCycle?: string;
+          };
+          const uid = String(obj.client_reference_id || metadata.uid || '');
+          const email = String(obj.customer_email || '');
+          const customerId = String(obj.customer || '');
+          const subscriptionId = String(obj.subscription || '');
+          const planTier: PlanTier =
+            metadata.planTier === 'business'
+              ? 'business'
+              : metadata.planTier === 'solo_pro'
+                ? 'solo_pro'
+                : 'starter';
+          const billingCycle: BillingCycle =
+            metadata.billingCycle === 'annual' ? 'annual' : 'monthly';
+
+          saveBillingRecord({
+            uid,
+            email,
+            planTier,
+            billingCycle,
+            subscriptionStatus: 'active',
+            stripeCustomerId: customerId,
+            stripeSubscriptionId: subscriptionId,
+            updatedAt: new Date().toISOString(),
+          });
+        } else if (
+          event.type === 'customer.subscription.created' ||
+          event.type === 'customer.subscription.updated' ||
+          event.type === 'customer.subscription.deleted'
+        ) {
+          const sub = obj as {
+            id?: string;
+            customer?: string;
+            status?: string;
+            metadata?: { uid?: string; planTier?: string; billingCycle?: string };
+            items?: {
+              data?: Array<{
+                price?: { unit_amount?: number; recurring?: { interval?: string } };
+              }>;
+            };
+          };
+          const customerId = String(sub.customer || '');
+          const existing = lookupBillingRecord(sub.metadata?.uid || '', '', customerId);
+          const classified =
+            event.type === 'customer.subscription.deleted'
+              ? { planTier: 'starter' as PlanTier, billingCycle: 'monthly' as BillingCycle, status: 'canceled' }
+              : classifyStripeSubscription(sub);
+
+          let email = existing?.email || '';
+          if (!email && stripeKey && customerId) {
+            try {
+              const custResp = await fetch(
+                `https://api.stripe.com/v1/customers/${encodeURIComponent(customerId)}`,
+                { headers: { Authorization: `Bearer ${stripeKey}` } }
+              );
+              if (custResp.ok) {
+                const custJson = (await custResp.json()) as { email?: string };
+                email = custJson.email || '';
+              }
+            } catch {
+              // ignore transient customer fetch error
+            }
+          }
+
+          saveBillingRecord({
+            uid: sub.metadata?.uid || existing?.uid || '',
+            email,
+            planTier: classified.planTier,
+            billingCycle: classified.billingCycle,
+            subscriptionStatus: classified.status,
+            stripeCustomerId: customerId,
+            stripeSubscriptionId: String(sub.id || ''),
+            updatedAt: new Date().toISOString(),
+          });
+        }
+
+        res.json({ received: true });
+      } catch (err) {
+        console.error('Stripe webhook handling error:', err);
+        res.status(400).json({ error: 'Invalid webhook payload.' });
+      }
+    }
+  );
 
   app.use(express.json({ limit: '12mb' }));
 
@@ -264,7 +721,101 @@ async function startServer() {
   app.get('/api/billing/config', (_req, res) => {
     res.json({
       stripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY),
+      webhookConfigured: Boolean(process.env.STRIPE_WEBHOOK_SECRET),
     });
+  });
+
+  // Foreign currency conversion endpoint using ECB rates (Frankfurter)
+  app.get('/api/fx-rate', async (req: Request, res: Response) => {
+    const from = String(req.query.from || 'EUR').trim().toUpperCase();
+    const to = String(req.query.to || 'USD').trim().toUpperCase();
+    const rawDate = String(req.query.date || '').trim();
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : 'latest';
+
+    if (!/^[A-Z]{3}$/.test(from) || !/^[A-Z]{3}$/.test(to)) {
+      res.status(400).json({ error: 'Currency codes must be 3-letter ISO codes (e.g., EUR, USD).' });
+      return;
+    }
+
+    if (from === to) {
+      res.json({ from, to, date: safeDate, rate: 1, source: 'identity' });
+      return;
+    }
+
+    const cacheKey = `${from}:${to}:${safeDate}`;
+    const cached = fxRateCache.get(cacheKey);
+    if (cached) {
+      res.json({ from, to, date: cached.date, rate: cached.rate, source: 'frankfurter-cache' });
+      return;
+    }
+
+    try {
+      let fxResp = await fetch(
+        `https://api.frankfurter.app/${encodeURIComponent(safeDate)}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+      );
+      if (!fxResp.ok && safeDate !== 'latest') {
+        fxResp = await fetch(
+          `https://api.frankfurter.app/latest?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+        );
+      }
+      if (!fxResp.ok) {
+        res.status(502).json({ error: `Exchange rate unavailable for ${from} to ${to}.` });
+        return;
+      }
+      const data = (await fxResp.json()) as { date?: string; rates?: Record<string, number> };
+      const rate = data.rates?.[to];
+      if (!Number.isFinite(rate) || !rate || rate <= 0) {
+        res.status(404).json({ error: `No FX rate found for ${from} -> ${to}.` });
+        return;
+      }
+      const rounded = Math.round(rate * 10000) / 10000;
+      const resolvedDate = data.date || safeDate;
+      fxRateCache.set(cacheKey, { rate: rounded, date: resolvedDate });
+      res.json({ from, to, date: resolvedDate, rate: rounded, source: 'frankfurter-ecb' });
+    } catch {
+      res.status(502).json({ error: 'Unable to fetch foreign exchange rate right now.' });
+    }
+  });
+
+  // Sync authoritative subscription & OCR usage between Stripe/webhook ledger and Firestore
+  app.post('/api/billing/sync-status', async (req: Request, res: Response) => {
+    try {
+      const user = await verifyFirebaseBearerToken(req);
+      const fsProfile = await readFirestoreUserProfile(user.uid, user.idToken);
+      const billing = await resolveAuthoritativeBilling(user, fsProfile);
+      const currentMonth = new Date().toISOString().slice(0, 7);
+
+      const memUsage = serverMonthlyScanCounts.get(user.uid);
+      const memCount = memUsage && memUsage.month === currentMonth ? memUsage.count : 0;
+      const fsCount = fsProfile?.ocrUsageMonth === currentMonth ? fsProfile.ocrScansThisMonth : 0;
+      const ocrScansThisMonth = Math.max(memCount, fsCount);
+
+      if (fsProfile) {
+        const needsPlanUpdate =
+          fsProfile.planTier !== billing.planTier ||
+          fsProfile.billingCycle !== billing.billingCycle ||
+          fsProfile.subscriptionStatus !== billing.subscriptionStatus;
+
+        if (needsPlanUpdate) {
+          await writeFirestoreUserFields(user.uid, user.idToken, {
+            planTier: billing.planTier,
+            billingCycle: billing.billingCycle,
+            stripeCustomerId: billing.stripeCustomerId,
+            stripeSubscriptionId: billing.stripeSubscriptionId,
+            subscriptionStatus: billing.subscriptionStatus,
+          });
+        }
+      }
+
+      res.json({
+        ...billing,
+        ocrScansThisMonth,
+        ocrUsageMonth: currentMonth,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unable to sync billing status.';
+      res.status(401).json({ error: message });
+    }
   });
 
   app.post('/api/billing/create-checkout-session', async (req: Request, res: Response) => {
@@ -308,11 +859,14 @@ async function startServer() {
       params.append('line_items[0][price_data][product_data][name]', spec.label);
       params.append(
         'line_items[0][price_data][product_data][description]',
-        `Includes ${spec.ocrLimit} AI OCR receipt scans/month and full Schedule C tax exports.`
+        `Includes ${spec.ocrLimit} AI OCR receipt scans/month and Schedule C tax exports.`
       );
       params.append('metadata[uid]', user.uid);
       params.append('metadata[planTier]', planTier);
       params.append('metadata[billingCycle]', cycle);
+      params.append('subscription_data[metadata][uid]', user.uid);
+      params.append('subscription_data[metadata][planTier]', planTier);
+      params.append('subscription_data[metadata][billingCycle]', cycle);
 
       const stripeResp = await fetch('https://api.stripe.com/v1/checkout/sessions', {
         method: 'POST',
@@ -370,6 +924,8 @@ async function startServer() {
       const session = (await stripeResp.json()) as {
         payment_status?: string;
         client_reference_id?: string;
+        customer?: string;
+        subscription?: string;
         metadata?: { uid?: string; planTier?: string; billingCycle?: string };
         error?: { message?: string };
       };
@@ -391,17 +947,38 @@ async function startServer() {
         return;
       }
 
-      const planTier =
-        session.metadata?.planTier === 'business'
-          ? 'business'
-          : session.metadata?.planTier === 'solo_pro'
-            ? 'solo_pro'
-            : 'solo_pro';
+      const planTier: PaidPlanTier =
+        session.metadata?.planTier === 'business' ? 'business' : 'solo_pro';
       const billingCycle: BillingCycle =
         session.metadata?.billingCycle === 'annual' ? 'annual' : 'monthly';
+      const stripeCustomerId = String(session.customer || '');
+      const stripeSubscriptionId = String(session.subscription || '');
 
-      serverVerifiedPlans.set(user.uid, planTier);
-      res.json({ verified: true, planTier, billingCycle });
+      saveBillingRecord({
+        uid: user.uid,
+        email: user.email,
+        planTier,
+        billingCycle,
+        subscriptionStatus: 'active',
+        stripeCustomerId,
+        stripeSubscriptionId,
+        updatedAt: new Date().toISOString(),
+      });
+
+      await writeFirestoreUserFields(user.uid, user.idToken, {
+        planTier,
+        billingCycle,
+        stripeCustomerId,
+        stripeSubscriptionId,
+        subscriptionStatus: 'active',
+      });
+
+      res.json({
+        verified: true,
+        planTier,
+        billingCycle,
+        subscriptionStatus: 'active',
+      });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unable to verify checkout session.';
       res.status(401).json({ error: message });
@@ -412,26 +989,25 @@ async function startServer() {
     try {
       const user = await verifyFirebaseBearerToken(req);
 
-      const { imageBase64, mimeType, planTier, clientMonthlyCount } = req.body as {
+      const { imageBase64, mimeType, planTier } = req.body as {
         imageBase64?: string;
         mimeType?: string;
-        planTier?: 'starter' | PaidPlanTier;
-        clientMonthlyCount?: number;
+        planTier?: PlanTier;
       };
 
-      const activeTier = await resolveAuthoritativeTier(user, planTier);
-      const monthlyLimit = TIER_OCR_LIMITS[activeTier];
+      const fsProfile = await readFirestoreUserProfile(user.uid, user.idToken);
+      const billing = await resolveAuthoritativeBilling(user, fsProfile, planTier);
+      const monthlyLimit = TIER_OCR_LIMITS[billing.planTier];
       const currentMonth = new Date().toISOString().slice(0, 7);
-      const serverUsage = serverMonthlyScanCounts.get(user.uid);
-      const serverCount = serverUsage && serverUsage.month === currentMonth ? serverUsage.count : 0;
-      const effectiveCount = Math.max(
-        serverCount,
-        Number.isFinite(Number(clientMonthlyCount)) ? Number(clientMonthlyCount) : 0
-      );
+
+      const memUsage = serverMonthlyScanCounts.get(user.uid);
+      const memCount = memUsage && memUsage.month === currentMonth ? memUsage.count : 0;
+      const fsCount = fsProfile?.ocrUsageMonth === currentMonth ? fsProfile.ocrScansThisMonth : 0;
+      const effectiveCount = Math.max(memCount, fsCount);
 
       if (effectiveCount >= monthlyLimit) {
         res.status(402).json({
-          error: `Monthly OCR limit reached (${monthlyLimit} scans on ${activeTier.replace('_', ' ')}). Upgrade your plan for more AI scans or add the receipt manually.`,
+          error: `Monthly OCR limit reached (${monthlyLimit} scans on ${billing.planTier.replace('_', ' ')}). Upgrade your plan for more AI scans or add the receipt manually.`,
           quotaExceeded: true,
         });
         return;
@@ -448,7 +1024,6 @@ async function startServer() {
         return;
       }
 
-      // Strip data URL prefix if present
       const cleanBase64 = imageBase64.includes(',')
         ? imageBase64.split(',')[1]
         : imageBase64;
@@ -472,14 +1047,23 @@ async function startServer() {
               },
             },
             {
-              text: `Analyze this receipt or invoice image and extract structured accounting data for tax deduction tracking.
+              text: `Analyze this receipt or invoice image and extract structured accounting data for IRS Schedule C tax record-keeping.
 Today's date is ${todayIso}.
 Rules:
 - Extract the exact merchant/vendor name cleanly (e.g., "Staples", "Delta Air Lines", "Amazon Web Services").
 - Extract the transaction date in YYYY-MM-DD format. If year is missing or ambiguous, infer the most likely recent year based on ${todayIso}.
-- Extract the final total amount paid (positive number) and any sales tax / VAT amount (0 if not separately shown).
+- Extract the final total amount paid (positive number), any sales tax / VAT amount (0 if not shown), and any gratuity/tip amount (0 if not shown).
 - Pick the single best matching category from this exact list: ${ALLOWED_CATEGORIES.join(', ')}.
-- Suggest deductiblePercent (typically 50 for Meals & Entertainment, 100 for standard business expenses like Software & Cloud, Office Supplies, Travel & Lodging, Equipment & Hardware, Professional Services, etc.).
+  - Use "Business Meals" (50%) for restaurants/coffee/client dining (NEVER Entertainment).
+  - Use "Entertainment" (0%) for concerts, sporting events, theater, golf, or recreation.
+  - Use "Local Rides & Transit" for Uber, Lyft, taxis, subway, or local rides.
+  - Use "Travel & Lodging" for airfare, rail, and out-of-town hotels.
+  - Use "Contract Labor (1099)" for independent contractors or freelancers paid for project labor.
+  - Use "Home Office & Utilities" for internet, phone, or utility bills.
+- Suggest deductiblePercent (0 for Entertainment, 50 for Business Meals, 100 for standard business expenses).
+- Draft a concise businessPurpose explaining why this expense supports the business (under 200 chars).
+- If Business Meals, list mealAttendees if visible on receipt or note who should be listed (otherwise empty string).
+- If Contract Labor (1099), extract contractorName (payee name).
 - Summarize purchased line items concisely in under 250 characters.
 - Assess extraction confidence as high, medium, or low based on image clarity and readability.`,
             },
@@ -495,65 +1079,37 @@ Rules:
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              vendor: {
-                type: Type.STRING,
-                description: 'Clean merchant or vendor name.',
-              },
-              date: {
-                type: Type.STRING,
-                description: 'Transaction date in YYYY-MM-DD format.',
-              },
-              amount: {
-                type: Type.NUMBER,
-                description: 'Total amount paid on the receipt.',
-              },
-              taxAmount: {
-                type: Type.NUMBER,
-                description: 'Tax amount included on the receipt, or 0 if not listed.',
-              },
-              currency: {
-                type: Type.STRING,
-                description: 'Three-letter ISO currency code such as USD, EUR, GBP, CAD.',
-              },
-              category: {
-                type: Type.STRING,
-                description: 'Best matching tax category from the allowed list.',
-              },
-              deductiblePercent: {
-                type: Type.INTEGER,
-                description: 'Recommended tax deductible percentage from 0 to 100.',
-              },
-              paymentMethod: {
-                type: Type.STRING,
-                description: 'Payment method or last 4 digits if visible, otherwise empty string.',
-              },
-              receiptNumber: {
-                type: Type.STRING,
-                description: 'Invoice or receipt reference number if visible, otherwise empty string.',
-              },
-              lineItemsSummary: {
-                type: Type.STRING,
-                description: 'Concise summary of items or services on the receipt.',
-              },
-              notes: {
-                type: Type.STRING,
-                description: 'Short suggested tax deduction memo.',
-              },
-              confidence: {
-                type: Type.STRING,
-                description: 'Extraction confidence: high, medium, or low.',
-              },
+              vendor: { type: Type.STRING, description: 'Clean merchant or vendor name.' },
+              date: { type: Type.STRING, description: 'Transaction date in YYYY-MM-DD format.' },
+              amount: { type: Type.NUMBER, description: 'Total amount paid on the receipt.' },
+              taxAmount: { type: Type.NUMBER, description: 'Tax amount included, or 0 if not listed.' },
+              tipAmount: { type: Type.NUMBER, description: 'Tip or gratuity amount included, or 0 if not listed.' },
+              currency: { type: Type.STRING, description: 'Three-letter ISO currency code such as USD, EUR, GBP, CAD.' },
+              category: { type: Type.STRING, description: 'Best matching tax category from the allowed list.' },
+              deductiblePercent: { type: Type.INTEGER, description: 'Recommended tax deductible percentage from 0 to 100.' },
+              paymentMethod: { type: Type.STRING, description: 'Payment method or last 4 digits if visible, otherwise empty string.' },
+              receiptNumber: { type: Type.STRING, description: 'Invoice or receipt reference number if visible, otherwise empty string.' },
+              businessPurpose: { type: Type.STRING, description: 'Suggested short business purpose for CPA records.' },
+              mealAttendees: { type: Type.STRING, description: 'Meal attendees if visible or applicable, otherwise empty string.' },
+              contractorName: { type: Type.STRING, description: 'Contractor payee name if Contract Labor, otherwise empty string.' },
+              lineItemsSummary: { type: Type.STRING, description: 'Concise summary of items or services on the receipt.' },
+              notes: { type: Type.STRING, description: 'Short suggested accounting memo.' },
+              confidence: { type: Type.STRING, description: 'Extraction confidence: high, medium, or low.' },
             },
             required: [
               'vendor',
               'date',
               'amount',
               'taxAmount',
+              'tipAmount',
               'currency',
               'category',
               'deductiblePercent',
               'paymentMethod',
               'receiptNumber',
+              'businessPurpose',
+              'mealAttendees',
+              'contractorName',
               'lineItemsSummary',
               'notes',
               'confidence',
@@ -570,8 +1126,7 @@ Rules:
 
       const parsed = JSON.parse(rawText);
 
-      // Sanitize & normalize output to guarantee schema compliance
-      const validCategory = ALLOWED_CATEGORIES.includes(parsed.category)
+      const validCategory = (ALLOWED_CATEGORIES as readonly string[]).includes(parsed.category)
         ? parsed.category
         : 'Other Business Expense';
 
@@ -587,67 +1142,80 @@ Rules:
         ? Math.round(Number(parsed.taxAmount) * 100) / 100
         : 0;
 
-      const deductiblePercent = Number.isFinite(Number(parsed.deductiblePercent))
+      const tipAmount = Number.isFinite(Number(parsed.tipAmount)) && Number(parsed.tipAmount) >= 0
+        ? Math.round(Number(parsed.tipAmount) * 100) / 100
+        : 0;
+
+      const rawPct = Number.isFinite(Number(parsed.deductiblePercent))
         ? Math.max(0, Math.min(100, Math.round(Number(parsed.deductiblePercent))))
-        : validCategory === 'Meals & Entertainment'
-          ? 50
-          : 100;
+        : validCategory === 'Entertainment'
+          ? 0
+          : validCategory === 'Business Meals'
+            ? 50
+            : 100;
+
+      const deductiblePercent =
+        validCategory === 'Entertainment' ? 0 : rawPct;
 
       const confidence = ['high', 'medium', 'low'].includes(parsed.confidence)
         ? parsed.confidence
         : 'medium';
 
-      serverMonthlyScanCounts.set(user.uid, {
-        month: currentMonth,
-        count: serverCount + 1,
+      // Authoritatively increment scan count in both server cache and Firestore
+      const nextCount = effectiveCount + 1;
+      serverMonthlyScanCounts.set(user.uid, { month: currentMonth, count: nextCount });
+      await writeFirestoreUserFields(user.uid, user.idToken, {
+        ocrScansThisMonth: nextCount,
+        ocrUsageMonth: currentMonth,
+        planTier: billing.planTier,
+        billingCycle: billing.billingCycle,
       });
 
       res.json({
-        vendor: String(parsed.vendor || 'Unknown Vendor').slice(0, 140),
+        vendor: String(parsed.vendor || '').trim().slice(0, 140),
         date: dateMatch,
         amount,
         taxAmount,
-        currency: String(parsed.currency || 'USD').toUpperCase().slice(0, 10),
+        tipAmount,
+        currency: String(parsed.currency || 'USD').trim().toUpperCase().slice(0, 10) || 'USD',
         category: validCategory,
         deductiblePercent,
-        paymentMethod: String(parsed.paymentMethod || '').slice(0, 50),
-        receiptNumber: String(parsed.receiptNumber || '').slice(0, 60),
-        lineItemsSummary: String(parsed.lineItemsSummary || '').slice(0, 400),
-        notes: String(parsed.notes || '').slice(0, 500),
+        paymentMethod: String(parsed.paymentMethod || '').trim().slice(0, 50),
+        receiptNumber: String(parsed.receiptNumber || '').trim().slice(0, 60),
+        businessPurpose: String(parsed.businessPurpose || '').trim().slice(0, 300),
+        mealAttendees: String(parsed.mealAttendees || '').trim().slice(0, 240),
+        contractorName: String(parsed.contractorName || '').trim().slice(0, 140),
+        lineItemsSummary: String(parsed.lineItemsSummary || '').trim().slice(0, 400),
+        notes: String(parsed.notes || '').trim().slice(0, 500),
         confidence,
+        ocrScansThisMonth: nextCount,
+        ocrUsageMonth: currentMonth,
+        planTier: billing.planTier,
       });
     } catch (err: unknown) {
-      console.error('Receipt OCR error:', err);
-      const message = err instanceof Error ? err.message : 'Failed to scan receipt.';
-      if (message.includes('Authorization Bearer') || message.includes('token')) {
-        res.status(401).json({ error: message });
-        return;
-      }
-      if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')) {
-        res.status(403).json({
-          error: 'Gemini API key is missing or invalid. Please check Settings > Secrets.',
-        });
-        return;
-      }
-      if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
-        res.status(429).json({
-          error: 'OCR quota temporarily exceeded. Please wait a moment and try again.',
-        });
-        return;
-      }
-      res.status(500).json({ error: message });
+      console.error('Receipt OCR scan failed:', err);
+      const message = err instanceof Error ? err.message : 'Receipt OCR scan failed.';
+      const status =
+        message.includes('Bearer') || message.includes('token') || message.includes('Session')
+          ? 401
+          : 500;
+      res.status(status).json({ error: message });
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         hmr: false,
         watch: null,
-        ws: { server: httpServer },
         allowedHosts: true,
+        ws: {
+          server: httpServer,
+        },
       },
       appType: 'spa',
     });
@@ -676,7 +1244,7 @@ Rules:
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kepthat server running on http://0.0.0.0:${PORT}`);
+    console.log(`KepThat server running on http://0.0.0.0:${PORT}`);
   });
 }
 

@@ -1,11 +1,27 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, Clock, Plus, Search, ArrowUpDown, Image as ImageIcon } from 'lucide-react';
-import { CATEGORY_META, TAX_CATEGORIES, type Receipt, type ReceiptStatus } from '../types/receipt';
+import {
+  ArrowUpDown,
+  CheckCircle2,
+  Clock,
+  Cloud,
+  Image as ImageIcon,
+  Plus,
+  Search,
+} from 'lucide-react';
+import {
+  CATEGORY_META,
+  TAX_CATEGORIES,
+  normalizeTaxCategory,
+  type Receipt,
+  type ReceiptStatus,
+} from '../types/receipt';
 import { getCategoryVisual } from '../lib/categoryStyles';
-import { formatCurrency } from '../lib/exportReports';
+import { formatCurrency, getReceiptHomeGross } from '../lib/exportReports';
+import { KEPTHAT_DISCLAIMER } from '../lib/cpaPackage';
 
 interface ReceiptsLedgerViewProps {
   year: number;
+  currency: string;
   receipts: Receipt[];
   selectedMonth: number | null;
   onSelectMonth: (month: number | null) => void;
@@ -33,6 +49,7 @@ type SortField = 'date' | 'vendor' | 'amount' | 'deductibleAmount';
 
 export function ReceiptsLedgerView({
   year,
+  currency,
   receipts,
   selectedMonth,
   onSelectMonth,
@@ -51,10 +68,13 @@ export function ReceiptsLedgerView({
     return receipts
       .filter((r) => {
         if (selectedMonth !== null && r.month !== selectedMonth) return false;
-        if (categoryFilter !== 'all' && r.category !== categoryFilter) return false;
+        if (categoryFilter !== 'all' && normalizeTaxCategory(r.category) !== categoryFilter) {
+          return false;
+        }
         if (statusFilter !== 'all' && r.status !== statusFilter) return false;
         if (q) {
-          const hay = `${r.vendor} ${r.category} ${r.notes} ${r.receiptNumber} ${r.lineItemsSummary}`.toLowerCase();
+          const hay =
+            `${r.vendor} ${r.category} ${r.businessPurpose || ''} ${r.mealAttendees || ''} ${r.contractorName || ''} ${r.notes} ${r.receiptNumber} ${r.lineItemsSummary}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -63,7 +83,7 @@ export function ReceiptsLedgerView({
         let cmp = 0;
         if (sortField === 'date') cmp = a.date.localeCompare(b.date);
         else if (sortField === 'vendor') cmp = a.vendor.localeCompare(b.vendor);
-        else if (sortField === 'amount') cmp = a.amount - b.amount;
+        else if (sortField === 'amount') cmp = getReceiptHomeGross(a) - getReceiptHomeGross(b);
         else if (sortField === 'deductibleAmount') cmp = a.deductibleAmount - b.deductibleAmount;
         return sortAsc ? cmp : -cmp;
       });
@@ -78,15 +98,14 @@ export function ReceiptsLedgerView({
     }
   };
 
-  const filteredGross = filtered.reduce((s, r) => s + r.amount, 0);
+  const filteredGross = filtered.reduce((s, r) => s + getReceiptHomeGross(r), 0);
   const filteredDeductible = filtered.reduce((s, r) => s + r.deductibleAmount, 0);
   const verifiedInScope = filtered.filter((r) => r.status === 'verified').length;
   const reviewInScope = filtered.filter((r) => r.status === 'needs_review').length;
 
   return (
     <div className="space-y-4">
-      {/* Deep-Navy Ledger Summary Header */}
-      <div className="rounded-xl clearledger-3d-hero text-white border border-slate-800 px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+      <div className="rounded-xl kepthat-3d-hero text-white border border-slate-800 px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div className="grid grid-cols-2 sm:flex sm:items-center gap-6">
           <div>
             <div className="text-[11px] text-slate-400">Filtered Receipts</div>
@@ -95,7 +114,7 @@ export function ReceiptsLedgerView({
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-400">Verified</div>
+            <div className="text-[11px] text-slate-400">Confirmed</div>
             <div className="text-lg font-semibold font-mono tabular-nums text-emerald-400">
               {verifiedInScope}
             </div>
@@ -109,7 +128,7 @@ export function ReceiptsLedgerView({
           <div>
             <div className="text-[11px] text-slate-400">Deductible Total</div>
             <div className="text-lg font-semibold font-mono tabular-nums text-blue-400">
-              {formatCurrency(filteredDeductible)}
+              {formatCurrency(filteredDeductible, currency)}
             </div>
           </div>
         </div>
@@ -117,21 +136,20 @@ export function ReceiptsLedgerView({
         <button
           type="button"
           onClick={onOpenScanModal}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           Add Receipt
         </button>
       </div>
 
-      {/* Filter & Search Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-full sm:w-fit overflow-x-auto">
             {(
               [
                 { id: 'all', label: 'All' },
-                { id: 'verified', label: 'Verified' },
+                { id: 'verified', label: 'Confirmed' },
                 { id: 'needs_review', label: 'Needs Review' },
                 { id: 'non_deductible', label: 'Non-Deductible' },
               ] as const
@@ -158,9 +176,9 @@ export function ReceiptsLedgerView({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search vendor, notes, #..."
+                placeholder="Search vendor, purpose, attendee..."
                 aria-label="Search receipts"
-                className="w-full pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
               />
             </div>
 
@@ -170,7 +188,7 @@ export function ReceiptsLedgerView({
                 onSelectMonth(e.target.value === 'all' ? null : Number(e.target.value))
               }
               aria-label="Filter by month"
-              className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+              className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
             >
               <option value="all">All Months ({year})</option>
               {MONTH_OPTIONS.map((m) => (
@@ -184,7 +202,7 @@ export function ReceiptsLedgerView({
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
               aria-label="Filter by category"
-              className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+              className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
             >
               <option value="all">All Categories</option>
               {TAX_CATEGORIES.map((c) => (
@@ -201,27 +219,26 @@ export function ReceiptsLedgerView({
             Showing {filtered.length} of {receipts.length} receipts in {year}
           </div>
           <div className="flex items-center gap-4 font-mono tabular-nums">
-            <span>Gross: {formatCurrency(filteredGross)}</span>
+            <span>Gross: {formatCurrency(filteredGross, currency)}</span>
             <span aria-hidden="true" className="text-slate-300">·</span>
             <span className="text-emerald-700 font-medium">
-              Deductible: {formatCurrency(filteredDeductible)}
+              Deductible: {formatCurrency(filteredDeductible, currency)}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Responsive Ledger Container */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {filtered.length === 0 ? (
           <div className="p-12 text-center">
             <p className="text-sm font-medium text-slate-900">No matching receipts found</p>
             <p className="text-xs text-slate-500 mt-1">
-              Try clearing your search filters or scan a new receipt for {year}.
+              Clear your filters or scan a receipt for {year}.
             </p>
             <button
               type="button"
               onClick={onOpenScanModal}
-              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Scan Receipt
@@ -229,10 +246,11 @@ export function ReceiptsLedgerView({
           </div>
         ) : (
           <>
-            {/* Mobile Stacked Cards (< sm) */}
-            <div className="sm:hidden divide-y divide-slate-100">
+            {/* Mobile Cards (< md) */}
+            <div className="md:hidden divide-y divide-slate-100">
               {filtered.map((r) => {
-                const visual = getCategoryVisual(r.category);
+                const cat = normalizeTaxCategory(r.category);
+                const visual = getCategoryVisual(cat);
                 const CategoryIcon = visual.icon;
                 return (
                   <div
@@ -242,27 +260,35 @@ export function ReceiptsLedgerView({
                   >
                     <div className="flex items-start gap-3 min-w-0">
                       <div
-                        className={`w-8 h-8 rounded-lg ${visual.iconBg} ${visual.iconText} border ${visual.borderTint} flex items-center justify-center shrink-0 mt-0.5`}
+                        className={`w-9 h-9 rounded-lg ${visual.iconBg} ${visual.iconText} border ${visual.borderTint} flex items-center justify-center shrink-0 mt-0.5`}
                       >
                         <CategoryIcon className="w-4 h-4" />
                       </div>
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-medium text-slate-900 truncate">{r.vendor}</span>
-                          {r.hasLocalImage && (
+                          <span className="text-sm font-medium text-slate-900 truncate">
+                            {r.vendor}
+                          </span>
+                          {r.cloudImageSynced ? (
+                            <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          ) : r.hasLocalImage ? (
                             <ImageIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          )}
+                          ) : null}
                         </div>
                         <div className="text-xs text-slate-500 truncate">
                           <span className="font-mono tabular-nums">{r.date}</span>
                           <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-                          <span className={`font-medium ${visual.accentText}`}>{r.category}</span>
+                          <span className={`font-medium ${visual.accentText}`}>{cat}</span>
+                          {r.isSample ? ' · Sample' : ''}
                         </div>
-                        <div className="text-xs">
+                        {r.businessPurpose && (
+                          <div className="text-xs text-slate-600 truncate">{r.businessPurpose}</div>
+                        )}
+                        <div className="text-xs pt-0.5">
                           {r.status === 'verified' ? (
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              Verified
+                              Confirmed
                             </span>
                           ) : r.status === 'needs_review' ? (
                             <button
@@ -271,10 +297,10 @@ export function ReceiptsLedgerView({
                                 e.stopPropagation();
                                 void onQuickVerify(r);
                               }}
-                              className="inline-flex items-center gap-1 text-amber-700 font-medium underline underline-offset-2"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md font-medium"
                             >
                               <Clock className="w-3.5 h-3.5" />
-                              Approve
+                              Confirm
                             </button>
                           ) : (
                             <span className="text-slate-500">Non-deductible</span>
@@ -288,10 +314,10 @@ export function ReceiptsLedgerView({
                           r.deductibleAmount > 0 ? 'text-emerald-700' : 'text-slate-400'
                         }`}
                       >
-                        {formatCurrency(r.deductibleAmount, r.currency)}
+                        {formatCurrency(r.deductibleAmount, currency)}
                       </div>
                       <div className="text-[11px] font-mono tabular-nums text-slate-500">
-                        of {formatCurrency(r.amount, r.currency)}
+                        of {formatCurrency(getReceiptHomeGross(r), currency)}
                       </div>
                     </div>
                   </div>
@@ -299,8 +325,8 @@ export function ReceiptsLedgerView({
               })}
             </div>
 
-            {/* Desktop Data Table (>= sm) */}
-            <div className="hidden sm:block overflow-x-auto">
+            {/* Desktop Table (>= md) */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
@@ -320,7 +346,7 @@ export function ReceiptsLedgerView({
                         onClick={() => toggleSort('vendor')}
                         className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                       >
-                        Vendor &amp; Notes
+                        Vendor &amp; Business Purpose
                         <ArrowUpDown className="w-3 h-3" />
                       </button>
                     </th>
@@ -351,7 +377,8 @@ export function ReceiptsLedgerView({
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {filtered.map((r) => {
-                    const visual = getCategoryVisual(r.category);
+                    const cat = normalizeTaxCategory(r.category);
+                    const visual = getCategoryVisual(cat);
                     const CategoryIcon = visual.icon;
                     return (
                       <tr
@@ -365,16 +392,20 @@ export function ReceiptsLedgerView({
                         <td className="py-2.5 px-4 max-w-72">
                           <div className="flex items-center gap-1.5">
                             <span className="font-medium text-slate-900 truncate">{r.vendor}</span>
-                            {r.hasLocalImage && (
-                              <ImageIcon
-                                className="w-3.5 h-3.5 text-slate-400 shrink-0"
-                                aria-label="Has local receipt photo"
-                              />
+                            {r.isSample && (
+                              <span className="text-[10px] font-semibold text-amber-700">
+                                Sample
+                              </span>
                             )}
+                            {r.cloudImageSynced ? (
+                              <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            ) : r.hasLocalImage ? (
+                              <ImageIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            ) : null}
                           </div>
-                          {(r.notes || r.lineItemsSummary) && (
+                          {(r.businessPurpose || r.notes || r.lineItemsSummary) && (
                             <div className="text-xs text-slate-500 truncate">
-                              {r.notes || r.lineItemsSummary}
+                              {r.businessPurpose || r.notes || r.lineItemsSummary}
                             </div>
                           )}
                         </td>
@@ -386,9 +417,9 @@ export function ReceiptsLedgerView({
                               <CategoryIcon className="w-3.5 h-3.5" />
                             </span>
                             <div>
-                              <div className={`font-medium ${visual.accentText}`}>{r.category}</div>
+                              <div className={`font-medium ${visual.accentText}`}>{cat}</div>
                               <div className="text-[10px] text-slate-400">
-                                {CATEGORY_META[r.category]?.taxLineCode}
+                                {CATEGORY_META[cat]?.taxLineCode}
                               </div>
                             </div>
                           </div>
@@ -397,7 +428,7 @@ export function ReceiptsLedgerView({
                           {r.status === 'verified' ? (
                             <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              Verified
+                              Confirmed
                             </span>
                           ) : r.status === 'needs_review' ? (
                             <button
@@ -406,28 +437,19 @@ export function ReceiptsLedgerView({
                                 e.stopPropagation();
                                 void onQuickVerify(r);
                               }}
-                              title="Click to mark as Verified"
                               className="inline-flex items-center gap-1.5 text-amber-700 font-medium hover:text-amber-900 underline underline-offset-2 cursor-pointer"
                             >
                               <Clock className="w-3.5 h-3.5" />
-                              Approve
+                              Confirm
                             </button>
                           ) : (
                             <span className="text-slate-500">Non-deductible</span>
                           )}
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                          {formatCurrency(r.amount, r.currency)}
+                          {formatCurrency(getReceiptHomeGross(r), currency)}
                         </td>
-                        <td
-                          className={`py-2.5 px-4 text-right font-mono tabular-nums text-xs font-medium whitespace-nowrap ${
-                            r.deductiblePercent >= 75
-                              ? 'text-emerald-700'
-                              : r.deductiblePercent > 0
-                                ? 'text-amber-700'
-                                : 'text-slate-400'
-                          }`}
-                        >
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs font-medium whitespace-nowrap">
                           {r.deductiblePercent}%
                         </td>
                         <td
@@ -435,7 +457,7 @@ export function ReceiptsLedgerView({
                             r.deductibleAmount > 0 ? 'text-emerald-700' : 'text-slate-400'
                           }`}
                         >
-                          {formatCurrency(r.deductibleAmount, r.currency)}
+                          {formatCurrency(r.deductibleAmount, currency)}
                         </td>
                       </tr>
                     );
@@ -446,6 +468,8 @@ export function ReceiptsLedgerView({
           </>
         )}
       </div>
+
+      <p className="text-[11px] text-slate-500 text-center">{KEPTHAT_DISCLAIMER}</p>
     </div>
   );
 }

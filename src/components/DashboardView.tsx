@@ -13,14 +13,17 @@ import {
   Receipt as ReceiptIcon,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import {
   computeCategorySummaries,
   computeMonthlySummaries,
   formatCurrency,
+  getReceiptHomeGross,
 } from '../lib/exportReports';
 import { getCategoryVisual } from '../lib/categoryStyles';
 import { buildSampleReceipts } from '../lib/sampleReceipts';
+import { KEPTHAT_DISCLAIMER } from '../lib/cpaPackage';
 import {
   sanitizeReceiptPayload,
   type CategorySummary,
@@ -46,8 +49,11 @@ interface DashboardViewProps {
   onSelectMonth: (month: number | null) => void;
   onOpenScanModal: () => void;
   onSelectReceipt: (receipt: Receipt) => void;
-  onNavigateTab: (tab: 'dashboard' | 'receipts' | 'tax-summary' | 'exports') => void;
+  onNavigateTab: (
+    tab: 'dashboard' | 'capture' | 'inbox' | 'receipts' | 'mileage' | 'tax-summary' | 'exports'
+  ) => void;
   onSeedSamples: () => Promise<void>;
+  onClearSamples?: () => Promise<void>;
 }
 
 const MONTH_LABELS = [
@@ -82,6 +88,7 @@ export function DashboardView({
   onSelectReceipt,
   onNavigateTab,
   onSeedSamples,
+  onClearSamples,
 }: DashboardViewProps) {
   const [show3DStudio, setShow3DStudio] = useState(false);
 
@@ -90,7 +97,6 @@ export function DashboardView({
     [receipts, selectedMonth]
   );
 
-  // Sample analytics fallback when the signed-in user has 0 receipts so bar & pie charts remain visible
   const samplePreviewData = useMemo(() => {
     if (allReceiptsCount > 0) return null;
     const items: Receipt[] = buildSampleReceipts(year).map((s, idx) => ({
@@ -105,10 +111,19 @@ export function DashboardView({
     };
   }, [allReceiptsCount, year, taxRatePercent]);
 
-  const grossTotal = scopedReceipts.reduce((sum, r) => sum + r.amount, 0);
-  const deductibleTotal = scopedReceipts.reduce((sum, r) => sum + r.deductibleAmount, 0);
-  const estimatedSavings = deductibleTotal * (Math.max(0, Math.min(100, taxRatePercent)) / 100);
-  const needsReviewCount = scopedReceipts.filter((r) => r.status === 'needs_review').length;
+  const sampleCountInScope = scopedReceipts.filter((r) => r.isSample).length;
+  const confirmedReceipts = scopedReceipts.filter((r) => !r.isSample && r.status === 'verified');
+  const needsReviewCount = scopedReceipts.filter((r) => !r.isSample && r.status === 'needs_review').length;
+
+  const grossTotal = scopedReceipts.reduce((sum, r) => sum + getReceiptHomeGross(r), 0);
+  const confirmedDeductibleTotal = confirmedReceipts.reduce((sum, r) => sum + r.deductibleAmount, 0);
+  const workspaceDeductibleTotal =
+    confirmedReceipts.length > 0
+      ? confirmedDeductibleTotal
+      : scopedReceipts.reduce((sum, r) => sum + r.deductibleAmount, 0);
+
+  const estimatedSavings =
+    workspaceDeductibleTotal * (Math.max(0, Math.min(100, taxRatePercent)) / 100);
   const verifiedCount = scopedReceipts.filter((r) => r.status === 'verified').length;
   const averageReceipt = scopedReceipts.length > 0 ? grossTotal / scopedReceipts.length : 0;
 
@@ -161,25 +176,24 @@ export function DashboardView({
   if (allReceiptsCount === 0 && samplePreviewData) {
     return (
       <div className="space-y-6">
-        {/* Deep-Navy 3D Receipt Onboarding Banner */}
-        <div className="rounded-xl clearledger-3d-hero text-white border border-slate-800 p-6 sm:p-8">
+        <div className="rounded-xl kepthat-3d-hero text-white border border-slate-800 p-6 sm:p-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
             <div className="lg:col-span-6 space-y-4">
               <p className="text-xs font-medium tracking-[0.14em] uppercase text-emerald-400">
                 {year} Workspace Ready
               </p>
               <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white [text-wrap:balance]">
-                Start tracking your {year} tax receipts
+                Start tracking your {year} business receipts
               </h2>
               <p className="text-sm text-slate-300 leading-relaxed max-w-lg">
-                Upload or snap photos of receipts for automatic OCR extraction of vendors, dates,
-                and Schedule C deductions, or load 10 sample receipts to explore the full ledger.
+                Capture receipts on mobile or desktop for OCR extraction, cloud photo storage, and
+                Schedule C preparation—or load tagged sample receipts to explore first.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <button
                   type="button"
                   onClick={onOpenScanModal}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-500 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
                   Scan First Receipt
@@ -189,33 +203,27 @@ export function DashboardView({
                     type="button"
                     onClick={onSeedSamples}
                     disabled={isSeeding}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-100 bg-slate-800 border border-slate-700 rounded-lg hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-medium text-slate-100 bg-slate-800 border border-slate-700 rounded-lg hover:bg-slate-700 cursor-pointer disabled:opacity-50"
                   >
                     <Sparkles className="w-4 h-4 text-blue-400" />
-                    {isSeeding ? 'Loading Sample Year...' : 'Load 10 Sample Receipts'}
+                    {isSeeding ? 'Loading Sample Data...' : 'Load Sample Year (Demo Only)'}
                   </button>
                 )}
               </div>
             </div>
 
             <div className="lg:col-span-6">
-              <ReceiptLedger3DScene heightClass="h-[300px] sm:h-[340px]" />
+              <ReceiptLedger3DScene heightClass="h-[280px] sm:h-[340px]" />
             </div>
           </div>
         </div>
 
-        {/* Sample Bar & Pie Charts Preview */}
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Sample {year} Charts Preview
-              </h3>
-              <p className="text-xs text-slate-500">
-                Scan a receipt or click &ldquo;Load 10 Sample Receipts&rdquo; above to save your own
-                real-time data.
-              </p>
-            </div>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">Sample {year} Charts Preview</h3>
+            <p className="text-xs text-slate-500">
+              Sample entries are tagged demo-only and never included in CPA or spreadsheet exports.
+            </p>
           </div>
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6 items-stretch">
             <div className="xl:col-span-8">
@@ -236,46 +244,43 @@ export function DashboardView({
             </div>
           </div>
         </div>
+        <p className="text-[11px] text-slate-500 text-center">{KEPTHAT_DISCLAIMER}</p>
       </div>
     );
   }
 
   return (
     <div className="space-y-5 sm:space-y-6">
-      {/* Deep-Navy Executive Overview & Optional 3D Studio Strip */}
-      <div className="rounded-xl clearledger-3d-hero text-white border border-slate-800 overflow-hidden">
+      {/* Executive Overview */}
+      <div className="rounded-xl kepthat-3d-hero text-white border border-slate-800 overflow-hidden">
         <div className="px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="text-xs font-medium text-emerald-400">
-              {year} Deduction Intelligence
+              {year} Deduction Tracker
             </div>
             <div className="text-base sm:text-lg font-semibold text-white mt-0.5">
-              {formatCurrency(deductibleTotal, currency)} deductible across{' '}
+              {formatCurrency(workspaceDeductibleTotal, currency)} deductible across{' '}
               <span className="font-mono tabular-nums">{scopedReceipts.length}</span>{' '}
               {scopedReceipts.length === 1 ? 'receipt' : 'receipts'}
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => setShow3DStudio((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-200 bg-slate-800/90 hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-200 bg-slate-800/90 hover:bg-slate-700 border border-slate-700 rounded-lg cursor-pointer"
             >
               <Box className="w-3.5 h-3.5 text-blue-400" />
-              {show3DStudio ? 'Hide 3D Studio' : '3D Receipt Studio'}
-              {show3DStudio ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
+              {show3DStudio ? 'Hide 3D View' : '3D Receipt Studio'}
+              {show3DStudio ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
             <button
               type="button"
               onClick={() => onNavigateTab('tax-summary')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-lg cursor-pointer"
             >
-              Tax Summary
+              CPA &amp; Tax Summary
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -288,51 +293,69 @@ export function DashboardView({
         )}
       </div>
 
-      {/* Needs Review Alert Banner */}
+      {/* Sample Tag Notice */}
+      {sampleCountInScope > 0 && (
+        <div className="bg-slate-100 border border-slate-300 rounded-xl px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+          <span>
+            <strong>{sampleCountInScope}</strong> tagged sample demo receipt(s) active. Samples are excluded from all CSV, JSON, and CPA exports.
+          </span>
+          {onClearSamples && (
+            <button
+              type="button"
+              onClick={() => void onClearSamples()}
+              className="inline-flex items-center gap-1 font-semibold text-red-700 hover:underline cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Remove Sample Receipts
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Needs Review Inbox Banner */}
       {needsReviewCount > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 text-xs sm:text-sm text-amber-900">
             <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
             <span>
               <strong className="font-semibold font-mono tabular-nums">{needsReviewCount}</strong>{' '}
-              {needsReviewCount === 1 ? 'receipt needs' : 'receipts need'} review before finalizing
-              your {year} tax report.
+              {needsReviewCount === 1 ? 'receipt is' : 'receipts are'} marked Needs Review and excluded from export totals.
             </span>
           </div>
           <button
             type="button"
-            onClick={() => onNavigateTab('receipts')}
+            onClick={() => onNavigateTab('inbox')}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900 hover:text-amber-700 whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
           >
-            Review in Ledger
+            Open Review Inbox
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* 4-Column Executive KPI Strip */}
+      {/* 4-Column KPI Strip */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
           <div className="flex items-start justify-between gap-2">
             <div className="text-xs font-medium text-slate-500">
-              Tax-Deductible {selectedMonth ? `· ${MONTH_LABELS[selectedMonth - 1].slice(0, 3)}` : `· ${year}`}
+              Deductible {selectedMonth ? `· ${MONTH_LABELS[selectedMonth - 1].slice(0, 3)}` : `· ${year}`}
             </div>
             <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
               <DollarSign className="w-4 h-4" />
             </div>
           </div>
           <div className="text-xl sm:text-2xl font-semibold font-mono tabular-nums text-emerald-700 mt-1">
-            {formatCurrency(deductibleTotal, currency)}
+            {formatCurrency(workspaceDeductibleTotal, currency)}
           </div>
           <div className="text-[11px] sm:text-xs text-slate-500 mt-1 font-mono tabular-nums">
-            {grossTotal > 0 ? `${Math.round((deductibleTotal / grossTotal) * 100)}%` : '0%'} of gross spend
+            {grossTotal > 0 ? `${Math.round((workspaceDeductibleTotal / grossTotal) * 100)}%` : '0%'} of gross spend
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
           <div className="flex items-start justify-between gap-2">
             <div className="text-xs font-medium text-slate-500">
-              Est. Tax Savings ({taxRatePercent}%)
+              Est. Savings ({taxRatePercent}%)
             </div>
             <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
               <PiggyBank className="w-4 h-4" />
@@ -342,7 +365,7 @@ export function DashboardView({
             {formatCurrency(estimatedSavings, currency)}
           </div>
           <div className="text-[11px] sm:text-xs text-slate-500 mt-1 truncate">
-            {peakMonth ? `Peak: ${peakMonth.shortLabel} (${formatCurrency(peakMonth.deductibleAmount, currency)})` : 'Modeled write-off value'}
+            {peakMonth ? `Peak: ${peakMonth.shortLabel} (${formatCurrency(peakMonth.deductibleAmount, currency)})` : 'Estimated write-off impact'}
           </div>
         </div>
 
@@ -357,13 +380,13 @@ export function DashboardView({
             {formatCurrency(grossTotal, currency)}
           </div>
           <div className="text-[11px] sm:text-xs text-slate-500 mt-1 font-mono tabular-nums">
-            Avg {formatCurrency(averageReceipt, currency)} / receipt
+            Avg {formatCurrency(averageReceipt, currency)} / entry
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
           <div className="flex items-start justify-between gap-2">
-            <div className="text-xs font-medium text-slate-500">Receipts Verified</div>
+            <div className="text-xs font-medium text-slate-500">Receipts Confirmed</div>
             <div
               className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
                 needsReviewCount === 0
@@ -379,12 +402,12 @@ export function DashboardView({
             <span className="text-sm font-normal text-slate-400"> / {scopedReceipts.length}</span>
           </div>
           <div className="text-[11px] sm:text-xs text-slate-500 mt-1">
-            {needsReviewCount === 0 ? 'Audit-ready status' : `${needsReviewCount} pending check`}
+            {needsReviewCount === 0 ? 'All items confirmed' : `${needsReviewCount} pending review`}
           </div>
         </div>
       </div>
 
-      {/* Primary Analytics Split: Recharts Monthly Cashflow Bar Chart + Recharts Category Pie/Donut */}
+      {/* Charts */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6 items-stretch">
         <div className="xl:col-span-8">
           <MonthlySummaryChart
@@ -394,7 +417,6 @@ export function DashboardView({
             onSelectMonth={onSelectMonth}
           />
         </div>
-
         <div className="xl:col-span-4">
           <CategoryDonutChart
             year={year}
@@ -405,11 +427,11 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Quarterly Tax Readiness Strip */}
+      {/* Quarterly Rollup */}
       <div className="bg-white border border-slate-200 rounded-xl p-5">
         <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-          <h2 className="text-sm font-semibold text-slate-900">{year} Quarterly Tax Rollup</h2>
-          <span className="text-xs text-slate-500">Estimated deductions by quarter</span>
+          <h2 className="text-sm font-semibold text-slate-900">{year} Quarterly Estimate Rollup</h2>
+          <span className="text-xs text-slate-500">Schedule C deductions by quarter</span>
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 pt-4">
           {quarterlyTotals.map((q, idx) => {
@@ -420,10 +442,7 @@ export function DashboardView({
               'bg-emerald-50/60 border-emerald-100',
             ];
             return (
-              <div
-                key={q.label}
-                className={`rounded-lg border p-3.5 space-y-1 ${quarterAccents[idx % 4]}`}
-              >
+              <div key={q.label} className={`rounded-lg border p-3.5 space-y-1 ${quarterAccents[idx % 4]}`}>
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-slate-900">{q.label}</span>
                   <span className="text-slate-500">{q.range}</span>
@@ -432,8 +451,7 @@ export function DashboardView({
                   {formatCurrency(q.deductible, currency)}
                 </div>
                 <div className="text-[11px] text-slate-600 font-mono tabular-nums">
-                  {q.count} {q.count === 1 ? 'receipt' : 'receipts'} · Saves{' '}
-                  {formatCurrency(q.savings, currency)}
+                  {q.count} entries · Est. saves {formatCurrency(q.savings, currency)}
                 </div>
               </div>
             );
@@ -449,7 +467,7 @@ export function DashboardView({
               Recent Receipts {selectedMonth ? `· ${MONTH_LABELS[selectedMonth - 1]}` : ''}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tap any entry to inspect OCR details or adjust deductibility.
+              Tap any entry to view its cloud photo, business purpose, or Schedule C mapping.
             </p>
           </div>
           <button
@@ -467,7 +485,6 @@ export function DashboardView({
           </div>
         ) : (
           <>
-            {/* Mobile Card List (< sm) */}
             <div className="sm:hidden divide-y divide-slate-100">
               {recentReceipts.map((r) => {
                 const visual = getCategoryVisual(r.category);
@@ -486,7 +503,10 @@ export function DashboardView({
                         <CategoryIcon className="w-4 h-4" />
                       </span>
                       <div className="min-w-0">
-                        <div className="text-sm font-medium text-slate-900 truncate">{r.vendor}</div>
+                        <div className="text-sm font-medium text-slate-900 truncate">
+                          {r.vendor}
+                          {r.isSample ? ' (Sample)' : ''}
+                        </div>
                         <div className="text-xs text-slate-500 mt-0.5 truncate">
                           <span className="font-mono tabular-nums">{r.date}</span>
                           <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
@@ -500,10 +520,10 @@ export function DashboardView({
                           r.deductibleAmount > 0 ? 'text-emerald-700' : 'text-slate-400'
                         }`}
                       >
-                        {formatCurrency(r.deductibleAmount, r.currency)}
+                        {formatCurrency(r.deductibleAmount, currency)}
                       </div>
                       <div className="text-[11px] font-mono tabular-nums text-slate-500">
-                        {r.deductiblePercent}% ded.
+                        {r.status === 'needs_review' ? 'Needs Review' : `${r.deductiblePercent}% ded.`}
                       </div>
                     </div>
                   </button>
@@ -511,7 +531,6 @@ export function DashboardView({
               })}
             </div>
 
-            {/* Desktop Table (>= sm) */}
             <div className="hidden sm:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -539,6 +558,11 @@ export function DashboardView({
                         </td>
                         <td className="py-2.5 px-4 font-medium text-slate-900 max-w-56 truncate">
                           {r.vendor}
+                          {r.isSample && (
+                            <span className="ml-2 text-[10px] font-semibold text-amber-700">
+                              Sample
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-4 text-xs whitespace-nowrap">
                           <div className="flex items-center gap-2">
@@ -554,7 +578,7 @@ export function DashboardView({
                           {r.status === 'verified' ? (
                             <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              Verified
+                              Confirmed
                             </span>
                           ) : r.status === 'needs_review' ? (
                             <span className="inline-flex items-center gap-1.5 text-amber-700 font-medium">
@@ -566,14 +590,14 @@ export function DashboardView({
                           )}
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                          {formatCurrency(r.amount, r.currency)}
+                          {formatCurrency(getReceiptHomeGross(r), currency)}
                         </td>
                         <td
                           className={`py-2.5 px-6 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
                             r.deductibleAmount > 0 ? 'text-emerald-700' : 'text-slate-400'
                           }`}
                         >
-                          {formatCurrency(r.deductibleAmount, r.currency)}
+                          {formatCurrency(r.deductibleAmount, currency)}
                         </td>
                       </tr>
                     );
@@ -584,6 +608,8 @@ export function DashboardView({
           </>
         )}
       </div>
+
+      <p className="text-[11px] text-slate-500 text-center">{KEPTHAT_DISCLAIMER}</p>
     </div>
   );
 }

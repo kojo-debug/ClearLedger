@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private user account and tax calculation preferences.",
+      "description": "Private user account, vehicle election, and tax calculation preferences.",
       "type": "object",
       "properties": {
         "uid": {
@@ -43,7 +43,7 @@
         },
         "planTier": {
           "type": "string",
-          "description": "Active ClearLedger subscription tier.",
+          "description": "Active KepThat subscription tier.",
           "enum": ["starter", "solo_pro", "business"],
           "maxLength": 24
         },
@@ -63,6 +63,35 @@
           "minLength": 7,
           "maxLength": 7,
           "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "vehicleDeductionMethod": {
+          "type": "string",
+          "description": "One-time vehicle deduction election (mileage vs actual expenses).",
+          "enum": ["unset", "mileage", "actual"],
+          "maxLength": 16
+        },
+        "vehicleBusinessUsePercent": {
+          "type": "integer",
+          "description": "Default vehicle business-use percentage (0-100)."
+        },
+        "homeOfficeBusinessUsePercent": {
+          "type": "integer",
+          "description": "Default home office business-use percentage (0-100)."
+        },
+        "stripeCustomerId": {
+          "type": "string",
+          "description": "Stripe customer identifier synced from billing.",
+          "maxLength": 128
+        },
+        "stripeSubscriptionId": {
+          "type": "string",
+          "description": "Stripe subscription identifier synced from webhook.",
+          "maxLength": 128
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "description": "Stripe subscription status (active, trialing, canceled, past_due, sandbox).",
+          "maxLength": 32
         },
         "createdAt": {
           "type": "string",
@@ -89,7 +118,7 @@
     },
     "Receipt": {
       "title": "Receipt",
-      "description": "A tracked expense receipt categorized for tax deductions.",
+      "description": "A tracked expense receipt categorized for Schedule C tax records.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -122,32 +151,63 @@
         },
         "amount": {
           "type": "number",
-          "description": "Total receipt amount."
+          "description": "Total receipt amount in original currency."
         },
         "taxAmount": {
           "type": "number",
           "description": "Sales tax or VAT included on the receipt."
         },
+        "tipAmount": {
+          "type": "number",
+          "description": "Gratuity or tip included on the receipt."
+        },
         "currency": {
           "type": "string",
-          "description": "ISO 4217 currency code.",
+          "description": "ISO 4217 currency code of the receipt.",
           "maxLength": 10
+        },
+        "exchangeRate": {
+          "type": "number",
+          "description": "FX conversion rate from receipt currency to home currency."
+        },
+        "homeCurrency": {
+          "type": "string",
+          "description": "User reporting home currency code.",
+          "maxLength": 10
+        },
+        "convertedAmount": {
+          "type": "number",
+          "description": "Total amount converted to homeCurrency."
         },
         "category": {
           "type": "string",
-          "description": "Tax deduction category.",
+          "description": "Tax deduction category mapped to a single Schedule C line.",
           "enum": [
-            "Office Supplies",
-            "Software & Cloud",
-            "Travel & Lodging",
-            "Meals & Entertainment",
-            "Equipment & Hardware",
-            "Professional Services",
             "Marketing & Advertising",
-            "Utilities & Internet",
             "Vehicle & Mileage",
+            "Commissions & Fees",
+            "Contract Labor (1099)",
+            "Equipment & Hardware",
+            "Business Insurance",
+            "Business Interest",
+            "Legal & Professional Services",
+            "Office Supplies",
+            "Rent & Lease",
+            "Repairs & Maintenance",
+            "Supplies & Materials",
+            "Taxes & Licenses",
+            "Travel & Lodging",
+            "Business Meals",
+            "Wages & Payroll",
+            "Software & Cloud",
+            "Local Rides & Transit",
             "Education & Training",
-            "Other Business Expense"
+            "Other Business Expense",
+            "Home Office & Utilities",
+            "Entertainment",
+            "Meals & Entertainment",
+            "Professional Services",
+            "Utilities & Internet"
           ],
           "maxLength": 60
         },
@@ -157,7 +217,11 @@
         },
         "deductibleAmount": {
           "type": "number",
-          "description": "Calculated deductible dollar amount."
+          "description": "Calculated deductible amount in homeCurrency."
+        },
+        "businessUsePercent": {
+          "type": "integer",
+          "description": "Business-use allocation percentage (0-100)."
         },
         "status": {
           "type": "string",
@@ -175,9 +239,35 @@
           "description": "Invoice or receipt reference number.",
           "maxLength": 60
         },
+        "businessPurpose": {
+          "type": "string",
+          "description": "Required business purpose explanation for CPA review.",
+          "maxLength": 300
+        },
+        "mealAttendees": {
+          "type": "string",
+          "description": "Names/roles of meal attendees (required for Business Meals).",
+          "maxLength": 240
+        },
+        "contractorName": {
+          "type": "string",
+          "description": "Payee name for 1099-NEC contractor tracking.",
+          "maxLength": 140
+        },
+        "equipmentTreatment": {
+          "type": "string",
+          "description": "Tax treatment for equipment purchases (none, de_minimis, depreciate).",
+          "enum": ["none", "de_minimis", "depreciate"],
+          "maxLength": 24
+        },
+        "inServiceDate": {
+          "type": "string",
+          "description": "Date equipment was placed in service (YYYY-MM-DD or empty).",
+          "maxLength": 10
+        },
         "notes": {
           "type": "string",
-          "description": "Business purpose or tax justification notes.",
+          "description": "Additional tax notes.",
           "maxLength": 500
         },
         "lineItemsSummary": {
@@ -193,7 +283,25 @@
         },
         "hasLocalImage": {
           "type": "boolean",
-          "description": "Whether a local receipt photo preview is stored in browser IndexedDB."
+          "description": "Whether a local receipt photo cache exists in IndexedDB."
+        },
+        "cloudImageUrl": {
+          "type": "string",
+          "description": "Firebase Storage HTTPS download URL for backed-up receipt image.",
+          "maxLength": 1200
+        },
+        "cloudImagePath": {
+          "type": "string",
+          "description": "Firebase Storage object path.",
+          "maxLength": 260
+        },
+        "cloudImageSynced": {
+          "type": "boolean",
+          "description": "Whether the receipt image is backed up in Firebase Storage."
+        },
+        "isSample": {
+          "type": "boolean",
+          "description": "Whether this receipt is sample preview data (excluded from all exports)."
         },
         "createdAt": {
           "type": "string",
@@ -228,16 +336,69 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MileageLogEntry": {
+      "title": "MileageLogEntry",
+      "description": "IRS standard mileage log entry for Schedule C Line 9.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Trip date in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "taxYear": { "type": "integer", "description": "Four-digit tax year." },
+        "month": { "type": "integer", "description": "Month number (1-12)." },
+        "origin": { "type": "string", "description": "Starting location.", "maxLength": 120 },
+        "destination": { "type": "string", "description": "Trip destination.", "maxLength": 120 },
+        "purpose": { "type": "string", "description": "Business purpose of the trip.", "maxLength": 240 },
+        "miles": { "type": "number", "description": "Business miles driven." },
+        "businessUsePercent": { "type": "integer", "description": "Business-use percentage (0-100)." },
+        "rateCentsPerMile": { "type": "number", "description": "IRS standard rate in cents per mile." },
+        "deductibleAmount": { "type": "number", "description": "Calculated mileage deduction in USD." },
+        "isSample": { "type": "boolean", "description": "Whether entry is sample data." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "date",
+        "taxYear",
+        "month",
+        "origin",
+        "destination",
+        "purpose",
+        "miles",
+        "businessUsePercent",
+        "rateCentsPerMile",
+        "deductibleAmount",
+        "isSample",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user tax profile and settings."
+      "description": "Private user tax profile, vehicle election, and subscription quota state."
     },
     "/users/{userId}/receipts/{receiptId}": {
       "schema": { "$ref": "#/entities/Receipt" },
-      "description": "User-owned receipt documents categorized for tax deductions."
+      "description": "User-owned receipt documents categorized for Schedule C tax records."
+    },
+    "/users/{userId}/mileageLogs/{logId}": {
+      "schema": { "$ref": "#/entities/MileageLogEntry" },
+      "description": "User-owned IRS mileage log trips for Schedule C Line 9."
     }
   }
 }

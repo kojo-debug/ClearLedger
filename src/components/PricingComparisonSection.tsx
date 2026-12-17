@@ -1,9 +1,10 @@
 import { Check } from 'lucide-react';
 import {
-  CLEARLEDGER_PLANS,
   COMPETITOR_BENCHMARKS,
+  COMPETITOR_PRICES_CHECKED_DATE,
+  KEPTHAT_PLANS,
   getPlanDisplayPrice,
-  type ClearLedgerPlan,
+  type KepThatPlan,
 } from '../lib/pricingPlans';
 import type { BillingCycle, PlanTier } from '../types/receipt';
 
@@ -14,7 +15,7 @@ interface PricingComparisonSectionProps {
   currentPlanTier?: PlanTier;
   isBusyPlanId?: PlanTier | null;
   stripeConfigured?: boolean;
-  onSelectPlan: (plan: ClearLedgerPlan) => void;
+  onSelectPlan: (plan: KepThatPlan) => void;
 }
 
 export function PricingComparisonSection({
@@ -45,18 +46,17 @@ export function PricingComparisonSection({
 
   return (
     <div className="space-y-10">
-      {/* Header + Monthly/Annual Cadence Toggle */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
         <div className="max-w-2xl space-y-2">
           <p className="text-xs font-medium tracking-[0.14em] uppercase text-emerald-500">
             Transparent Pricing &amp; Market Comparison
           </p>
           <h2 className={`text-2xl sm:text-3xl font-semibold tracking-tight [text-wrap:balance] ${headingText}`}>
-            Up to 60% less than QuickBooks, Keeper &amp; Dext — with built-in AI OCR.
+            Simple solo pricing with built-in OCR &amp; CPA preparation packs.
           </h2>
           <p className={`text-sm leading-relaxed ${mutedText}`}>
-            Start with 12 free AI receipt scans every month (6x QuickBooks Solopreneur&apos;s free limit), or
-            upgrade for $7.99/mo to unlock 250 scans and full Schedule C tax exports.
+            Start with 12 free AI receipt scans every month, or upgrade to Solo Pro ($7.99/mo) for
+            250 scans, Cloud Storage photo backup, and one-click CPA review packages.
           </p>
         </div>
 
@@ -100,9 +100,9 @@ export function PricingComparisonSection({
         </div>
       </div>
 
-      {/* 3-Column ClearLedger Plan Grid */}
+      {/* 3-Column KepThat Plan Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-        {CLEARLEDGER_PLANS.map((plan) => {
+        {KEPTHAT_PLANS.map((plan) => {
           const price = getPlanDisplayPrice(plan, billingCycle);
           const isCurrent = currentPlanTier === plan.id;
           const isBusy = isBusyPlanId === plan.id;
@@ -118,11 +118,8 @@ export function PricingComparisonSection({
                   ? `Select ${plan.name}`
                   : `Get ${plan.name}`;
 
-          if (isCurrent) {
-            buttonLabel = 'Active Plan';
-          } else if (isBusy) {
-            buttonLabel = 'Connecting...';
-          }
+          if (isCurrent) buttonLabel = 'Active Plan';
+          else if (isBusy) buttonLabel = 'Connecting...';
 
           return (
             <div
@@ -155,17 +152,14 @@ export function PricingComparisonSection({
                     {plan.id === 'starter'
                       ? 'Free forever · No credit card required'
                       : billingCycle === 'annual'
-                        ? `$${plan.annualTotal.toFixed(2)} billed yearly · Save $${plan.annualSavingsVsAvgCompetitor}/yr vs competitors`
+                        ? `$${plan.annualTotal.toFixed(2)} billed yearly`
                         : `Or $${plan.annualMonthlyEquivalent.toFixed(2)}/mo billed annually`}
                   </div>
                 </div>
 
                 <div className={`text-xs font-medium ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
-                  <span className="font-mono tabular-nums">{plan.ocrLimitPerMonth.toLocaleString()}</span> AI OCR scans/mo
-                  <span className="mx-1.5 opacity-50">·</span>
-                  <span>
-                    {plan.seats} {plan.seats === 1 ? 'user' : 'team seats'}
-                  </span>
+                  <span className="font-mono tabular-nums">{plan.ocrLimitPerMonth.toLocaleString()}</span>{' '}
+                  AI OCR scans / month · 1 user account
                 </div>
 
                 <ul className="space-y-2.5 pt-1">
@@ -183,7 +177,7 @@ export function PricingComparisonSection({
                   type="button"
                   disabled={isCurrent || isBusy}
                   onClick={() => onSelectPlan(plan)}
-                  className={`w-full py-2.5 px-4 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 disabled:cursor-default ${
+                  className={`w-full py-2.5 min-h-[44px] px-4 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 disabled:cursor-default ${
                     isCurrent
                       ? isDark
                         ? 'bg-slate-800 text-emerald-400 border border-slate-700'
@@ -203,32 +197,66 @@ export function PricingComparisonSection({
         })}
       </div>
 
-      {/* Competitor Price Comparison Table */}
+      {/* Competitor Comparison (Mobile Cards < md + Desktop Table >= md) */}
       <div className={`rounded-xl border overflow-hidden ${tableSurface}`}>
-        <div className={`px-6 py-4 border-b flex flex-wrap items-center justify-between gap-3 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
+        <div
+          className={`px-6 py-4 border-b flex flex-wrap items-center justify-between gap-3 ${
+            isDark ? 'border-slate-800' : 'border-slate-200'
+          }`}
+        >
           <div>
             <h3 className={`text-base font-semibold ${headingText}`}>
-              How Kepthat Compares Against Existing Tax &amp; Receipt Apps
+              How KepThat Compares Against Receipt &amp; Tax Apps
             </h3>
             <p className={`text-xs mt-0.5 ${subText}`}>
-              Published 2025–2026 entry and solo business plan rates across leading receipt and tax platforms.
+              Prices checked on {COMPETITOR_PRICES_CHECKED_DATE}. Features reflect published solo &amp; entry tiers.
             </p>
           </div>
           <div className="text-xs font-medium text-emerald-500 font-mono tabular-nums">
-            Kepthat Solo Pro: $7.99/mo vs $16–$31.50 market average
+            KepThat Solo Pro: $7.99/mo ($6.49/mo annual)
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Cards (< md) */}
+        <div className={`md:hidden divide-y ${dividerColor}`}>
+          {COMPETITOR_BENCHMARKS.map((row) => (
+            <div
+              key={row.name}
+              className={`p-4 space-y-1.5 ${
+                row.isKepThat ? (isDark ? 'bg-emerald-950/35' : 'bg-emerald-50/70') : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className={`text-sm font-semibold ${row.isKepThat ? 'text-emerald-500' : headingText}`}>
+                    {row.name}
+                  </div>
+                  <div className={`text-[11px] ${subText}`}>{row.tierLabel}</div>
+                </div>
+                <div className={`text-sm font-mono tabular-nums font-semibold ${headingText}`}>
+                  ${row.monthlyPrice.toFixed(2)}/mo
+                </div>
+              </div>
+              <div className={`text-xs ${mutedText}`}>{row.seatInfo} · {row.monthlyScanLimit}</div>
+              <div className={`text-xs ${mutedText}`}>{row.scheduleCExports}</div>
+              <div className={`text-xs font-medium ${row.isKepThat ? 'text-emerald-500' : isDark ? 'text-blue-400' : 'text-blue-700'}`}>
+                {row.priceDifferenceNote}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Desktop Table (>= md) */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className={`border-b text-[11px] font-medium ${tableHeadBg} ${subText}`}>
                 <th className="py-3 px-6">Platform</th>
-                <th className="py-3 px-4 text-right">Monthly Rate</th>
-                <th className="py-3 px-4 text-right">Annual Equiv.</th>
+                <th className="py-3 px-4 text-right">Published Rate</th>
+                <th className="py-3 px-4">Seats Included</th>
                 <th className="py-3 px-4">Monthly Receipt Limit</th>
-                <th className="py-3 px-4">Tax / Schedule C Export</th>
-                <th className="py-3 px-6">Price Advantage</th>
+                <th className="py-3 px-4">Tax / Schedule C / Filing</th>
+                <th className="py-3 px-6">Notes</th>
               </tr>
             </thead>
             <tbody className={`divide-y text-xs ${dividerColor}`}>
@@ -236,7 +264,7 @@ export function PricingComparisonSection({
                 <tr
                   key={row.name}
                   className={
-                    row.isClearLedger
+                    row.isKepThat
                       ? isDark
                         ? 'bg-emerald-950/35'
                         : 'bg-emerald-50/70'
@@ -245,8 +273,8 @@ export function PricingComparisonSection({
                         : 'hover:bg-slate-50'
                   }
                 >
-                  <td className="py-3 px-6 whitespace-nowrap">
-                    <div className={`font-semibold ${row.isClearLedger ? 'text-emerald-500' : headingText}`}>
+                  <td className="py-3 px-6">
+                    <div className={`font-semibold ${row.isKepThat ? 'text-emerald-500' : headingText}`}>
                       {row.name}
                     </div>
                     <div className={`text-[11px] ${subText}`}>{row.tierLabel}</div>
@@ -254,14 +282,12 @@ export function PricingComparisonSection({
                   <td className={`py-3 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${headingText}`}>
                     ${row.monthlyPrice.toFixed(2)}/mo
                   </td>
-                  <td className={`py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap ${mutedText}`}>
-                    ${row.annualEquivalentMonthly.toFixed(2)}/mo
-                  </td>
-                  <td className={`py-3 px-4 whitespace-nowrap ${mutedText}`}>{row.monthlyScanLimit}</td>
-                  <td className={`py-3 px-4 whitespace-nowrap ${mutedText}`}>{row.scheduleCExports}</td>
+                  <td className={`py-3 px-4 ${mutedText}`}>{row.seatInfo}</td>
+                  <td className={`py-3 px-4 ${mutedText}`}>{row.monthlyScanLimit}</td>
+                  <td className={`py-3 px-4 ${mutedText}`}>{row.scheduleCExports}</td>
                   <td
-                    className={`py-3 px-6 font-medium whitespace-nowrap ${
-                      row.isClearLedger ? 'text-emerald-500' : isDark ? 'text-blue-400' : 'text-blue-700'
+                    className={`py-3 px-6 font-medium ${
+                      row.isKepThat ? 'text-emerald-500' : isDark ? 'text-blue-400' : 'text-blue-700'
                     }`}
                   >
                     {row.priceDifferenceNote}

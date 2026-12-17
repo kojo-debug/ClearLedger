@@ -1,12 +1,12 @@
-import { useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, CreditCard, ShieldCheck, TrendingUp } from 'lucide-react';
+import { useState } from 'react';
+import { AlertCircle, CheckCircle2, CreditCard } from 'lucide-react';
 import {
-  CLEARLEDGER_PLANS,
-  computeStripeFee,
+  KEPTHAT_PLANS,
   getCurrentUsageMonth,
   getPlanById,
-  type ClearLedgerPlan,
+  type KepThatPlan,
 } from '../lib/pricingPlans';
+import { KEPTHAT_DISCLAIMER } from '../lib/cpaPackage';
 import type { BillingCycle, PlanTier, UserProfile } from '../types/receipt';
 import { PricingComparisonSection } from './PricingComparisonSection';
 
@@ -15,7 +15,7 @@ interface BillingAndPlansViewProps {
   stripeConfigured: boolean;
   billingNotice: { type: 'success' | 'error' | 'info'; message: string } | null;
   isBusyPlanId: PlanTier | null;
-  onSelectPlan: (plan: ClearLedgerPlan, cycle: BillingCycle) => Promise<void>;
+  onSelectPlan: (plan: KepThatPlan, cycle: BillingCycle) => Promise<void>;
   onDismissNotice: () => void;
 }
 
@@ -30,8 +30,6 @@ export function BillingAndPlansView({
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(
     profile?.billingCycle === 'annual' ? 'annual' : 'monthly'
   );
-  const [soloSubs, setSoloSubs] = useState(350);
-  const [businessSubs, setBusinessSubs] = useState(65);
 
   const activeTier: PlanTier = profile?.planTier || 'starter';
   const activePlan = getPlanById(activeTier);
@@ -40,45 +38,20 @@ export function BillingAndPlansView({
     profile?.ocrUsageMonth === currentMonth ? Math.max(0, profile?.ocrScansThisMonth ?? 0) : 0;
   const usagePct = Math.min(100, Math.round((scansUsed / activePlan.ocrLimitPerMonth) * 100));
 
-  const economics = useMemo(() => {
-    const soloPlan = getPlanById('solo_pro');
-    const bizPlan = getPlanById('business');
-    const soloPrice = billingCycle === 'annual' ? soloPlan.annualMonthlyEquivalent : soloPlan.monthlyPrice;
-    const bizPrice = billingCycle === 'annual' ? bizPlan.annualMonthlyEquivalent : bizPlan.monthlyPrice;
-
-    const grossRevenue = soloSubs * soloPrice + businessSubs * bizPrice;
-    const stripeFees =
-      soloSubs * computeStripeFee(soloPrice) + businessSubs * computeStripeFee(bizPrice);
-    const aiCloudCost =
-      soloSubs * soloPlan.estimatedAiAndCloudCostPerMonth +
-      businessSubs * bizPlan.estimatedAiAndCloudCostPerMonth;
-    const netProfit = Math.max(0, grossRevenue - stripeFees - aiCloudCost);
-    const marginPct = grossRevenue > 0 ? Math.round((netProfit / grossRevenue) * 1000) / 10 : 0;
-
-    return {
-      grossRevenue,
-      stripeFees,
-      aiCloudCost,
-      netProfit,
-      marginPct,
-      totalPaidSubs: soloSubs + businessSubs,
-    };
-  }, [soloSubs, businessSubs, billingCycle]);
-
   return (
     <div className="space-y-6">
-      {/* Deep-Navy Active Plan & OCR Scan Usage Strip */}
-      <div className="rounded-xl clearledger-3d-hero text-white border border-slate-800 px-5 sm:px-6 py-5">
+      <div className="rounded-xl kepthat-3d-hero text-white border border-slate-800 px-5 sm:px-6 py-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-1.5">
             <div className="text-xs font-medium text-emerald-400">
-              Subscription &amp; Monthly OCR Quota
+              Subscription &amp; Monthly OCR Quota (Synced via Stripe &amp; Firestore)
             </div>
             <div className="text-xl font-semibold text-white">
               {activePlan.name} Plan
               <span className="mx-2 text-slate-600">·</span>
               <span className="font-mono tabular-nums text-emerald-400">
-                ${(profile?.billingCycle === 'annual'
+                $
+                {(profile?.billingCycle === 'annual'
                   ? activePlan.annualMonthlyEquivalent
                   : activePlan.monthlyPrice
                 ).toFixed(activePlan.monthlyPrice === 0 ? 0 : 2)}
@@ -87,8 +60,8 @@ export function BillingAndPlansView({
             </div>
             <p className="text-xs text-slate-400">
               {stripeConfigured
-                ? 'Live Stripe Checkout connected · Payments verified on server before activating paid tiers.'
-                : 'Sandbox preview active · Add STRIPE_SECRET_KEY in Settings → Secrets to accept live credit card payments.'}
+                ? 'Live Stripe Checkout connected · Plan status and monthly OCR scan limits persist in Firestore.'
+                : 'Sandbox preview active · Add STRIPE_SECRET_KEY & STRIPE_WEBHOOK_SECRET in Secrets for live Stripe billing.'}
             </p>
           </div>
 
@@ -115,7 +88,6 @@ export function BillingAndPlansView({
         </div>
       </div>
 
-      {/* Billing Status Notice */}
       {billingNotice && (
         <div
           className={`rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-xs ${
@@ -146,7 +118,6 @@ export function BillingAndPlansView({
         </div>
       )}
 
-      {/* Plans + Competitor Comparison Table */}
       <PricingComparisonSection
         variant="light"
         billingCycle={billingCycle}
@@ -157,105 +128,12 @@ export function BillingAndPlansView({
         onSelectPlan={(plan) => void onSelectPlan(plan, billingCycle)}
       />
 
-      {/* Owner Unit Economics & Profitability Estimator */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100">
-          <div>
-            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-              <TrendingUp className="w-4 h-4" />
-              Unit Economics &amp; Margin Model
-            </div>
-            <h3 className="text-base font-semibold text-slate-900 mt-1">
-              Why Kepthat Remains Highly Profitable at 60% Below Market Rates
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Gemini vision OCR (~$0.0015/receipt) and Firestore cost under $0.40/user/mo on Solo Pro, leaving ~89% net margin after Stripe fees.
-            </p>
-          </div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            2.9% + $0.30 Stripe fee modeled
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div>
-            <div className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1.5">
-              <label htmlFor="sim-solo-subs">Solo Pro Subscribers ($7.99/mo)</label>
-              <span className="font-mono tabular-nums text-slate-900">{soloSubs.toLocaleString()} users</span>
-            </div>
-            <input
-              id="sim-solo-subs"
-              type="range"
-              min={0}
-              max={2500}
-              step={25}
-              value={soloSubs}
-              onChange={(e) => setSoloSubs(Number(e.target.value))}
-              className="w-full accent-emerald-600 cursor-pointer"
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between text-xs font-medium text-slate-700 mb-1.5">
-              <label htmlFor="sim-biz-subs">Business &amp; CPA Subscribers ($19.99/mo)</label>
-              <span className="font-mono tabular-nums text-slate-900">{businessSubs.toLocaleString()} teams</span>
-            </div>
-            <input
-              id="sim-biz-subs"
-              type="range"
-              min={0}
-              max={1000}
-              step={10}
-              value={businessSubs}
-              onChange={(e) => setBusinessSubs(Number(e.target.value))}
-              className="w-full accent-blue-600 cursor-pointer"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-            <div className="text-[11px] text-slate-500">Monthly Gross Revenue</div>
-            <div className="text-xl font-semibold font-mono tabular-nums text-slate-900 mt-1">
-              ${economics.grossRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
-              {economics.totalPaidSubs.toLocaleString()} paid accounts
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-            <div className="text-[11px] text-slate-500">Stripe Processing Fees</div>
-            <div className="text-xl font-semibold font-mono tabular-nums text-slate-700 mt-1">
-              -${economics.stripeFees.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5">2.9% + $0.30 / transaction</div>
-          </div>
-
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-            <div className="text-[11px] text-slate-500">AI OCR &amp; Cloud Hosting</div>
-            <div className="text-xl font-semibold font-mono tabular-nums text-slate-700 mt-1">
-              -${economics.aiCloudCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5">Est. Gemini Vision + Firestore</div>
-          </div>
-
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-4">
-            <div className="text-[11px] text-emerald-800 font-medium">Net Monthly Profit</div>
-            <div className="text-xl font-semibold font-mono tabular-nums text-emerald-700 mt-1">
-              ${economics.netProfit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-            <div className="text-[11px] text-emerald-700 mt-0.5 font-mono tabular-nums">
-              {economics.marginPct}% gross margin · ${(economics.netProfit * 12).toLocaleString(undefined, { maximumFractionDigits: 0 })}/yr
-            </div>
-          </div>
-        </div>
-
-        {/* Plan Quick-Reference Row */}
-        <div className="text-[11px] text-slate-500 pt-1">
-          Included benchmarks: {CLEARLEDGER_PLANS.map((p) => `${p.name} ($${p.monthlyPrice}/mo · ${p.ocrLimitPerMonth} OCR scans)`).join(' · ')}
-        </div>
+      <div className="bg-white border border-slate-200 rounded-xl p-4 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+        <span>
+          Available tiers:{' '}
+          {KEPTHAT_PLANS.map((p) => `${p.name} ($${p.monthlyPrice}/mo · ${p.ocrLimitPerMonth} OCR)`).join(' · ')}
+        </span>
+        <span>{KEPTHAT_DISCLAIMER}</span>
       </div>
     </div>
   );

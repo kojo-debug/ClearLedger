@@ -1,6 +1,6 @@
 import type { BillingCycle, PlanTier } from '../types/receipt';
 
-export interface ClearLedgerPlan {
+export interface KepThatPlan {
   id: PlanTier;
   name: string;
   audience: string;
@@ -8,30 +8,30 @@ export interface ClearLedgerPlan {
   annualMonthlyEquivalent: number;
   annualTotal: number;
   ocrLimitPerMonth: number;
-  seats: number;
   recommended?: boolean;
   annualSavingsVsAvgCompetitor: number;
   estimatedAiAndCloudCostPerMonth: number;
   features: string[];
 }
 
-export const CLEARLEDGER_PLANS: ClearLedgerPlan[] = [
+export const COMPETITOR_PRICES_CHECKED_DATE = 'December 16, 2026';
+
+export const KEPTHAT_PLANS: KepThatPlan[] = [
   {
     id: 'starter',
     name: 'Starter',
-    audience: 'For freelancers testing receipt automation',
+    audience: 'For freelancers testing receipt capture & Schedule C sorting',
     monthlyPrice: 0,
     annualMonthlyEquivalent: 0,
     annualTotal: 0,
     ocrLimitPerMonth: 12,
-    seats: 1,
     annualSavingsVsAvgCompetitor: 240,
     estimatedAiAndCloudCostPerMonth: 0.04,
     features: [
-      '12 AI OCR receipt scans / month (6x QuickBooks free tier)',
-      'Unlimited manual receipt entries & cloud storage',
-      'Monthly cashflow bar chart & category pie chart',
-      'Standard CSV receipt export & offline PWA access',
+      '12 AI OCR receipt scans / month',
+      'Unlimited manual entries & Firebase Cloud Storage photo backup',
+      'Mobile Quick Capture & Needs Review inbox workflow',
+      'CSV receipt export, 2026 mileage log & offline PWA support',
     ],
   },
   {
@@ -42,33 +42,31 @@ export const CLEARLEDGER_PLANS: ClearLedgerPlan[] = [
     annualMonthlyEquivalent: 6.49,
     annualTotal: 77.88,
     ocrLimitPerMonth: 250,
-    seats: 1,
     recommended: true,
     annualSavingsVsAvgCompetitor: 144,
     estimatedAiAndCloudCostPerMonth: 0.38,
     features: [
-      '250 AI OCR receipt scans / month with line-item extraction',
-      'Schedule C PDF, CSV & JSON tax deduction packs',
-      'Encrypted multi-year cloud archive & local receipt vault',
-      'Custom marginal tax-rate savings modeling',
+      '250 AI OCR receipt scans / month with line-item, tip & FX extraction',
+      'One-click "Send to My CPA" HTML package with all receipt images',
+      'Schedule C Lines 8–30 + Part V / 27b mapping & 1099-NEC $2,000+ tracker',
+      'Equipment >$2,500 de minimis prompts, hotel bill split & duplicate alerts',
     ],
   },
   {
     id: 'business',
     name: 'Business & CPA',
-    audience: 'For growing teams, LLCs & bookkeepers',
+    audience: 'For high-volume solo practices & receipt-heavy operators',
     monthlyPrice: 19.99,
     annualMonthlyEquivalent: 15.99,
     annualTotal: 191.88,
     ocrLimitPerMonth: 1000,
-    seats: 5,
     annualSavingsVsAvgCompetitor: 192,
     estimatedAiAndCloudCostPerMonth: 1.15,
     features: [
-      '1,000 AI OCR receipt scans / month across up to 5 seats',
-      'Accountant-ready Schedule C & quarterly rollup bundles',
-      'Multi-entity business profile & priority OCR queue',
-      'Full JSON audit archive & batch verification workflow',
+      '1,000 AI OCR receipt scans / month with full cloud photo storage',
+      'Complete Schedule C summary CSV, monthly rollups & JSON archive',
+      'Shareable CPA review bundle with open questions & embedded images',
+      'Live ECB foreign currency conversion & 2026 split-rate mileage logs',
     ],
   },
 ];
@@ -80,42 +78,42 @@ export interface CompetitorBenchmark {
   annualEquivalentMonthly: number;
   monthlyScanLimit: string;
   scheduleCExports: string;
-  multiSeatTeam: string;
+  seatInfo: string;
   priceDifferenceNote: string;
-  isClearLedger?: boolean;
+  isKepThat?: boolean;
 }
 
 export const COMPETITOR_BENCHMARKS: CompetitorBenchmark[] = [
   {
-    name: 'Kepthat',
-    tierLabel: 'Solo Pro / Business',
+    name: 'KepThat',
+    tierLabel: 'Solo Pro / Business & CPA',
     monthlyPrice: 7.99,
     annualEquivalentMonthly: 6.49,
     monthlyScanLimit: '250 / mo (1,000 on Business)',
-    scheduleCExports: 'Included (PDF, CSV, JSON)',
-    multiSeatTeam: 'Up to 5 seats on $19.99/mo',
-    priceDifferenceNote: 'Baseline — ~89% gross margin',
-    isClearLedger: true,
+    scheduleCExports: 'Schedule C CSV, JSON & CPA Image Package',
+    seatInfo: '1 user account',
+    priceDifferenceNote: 'Baseline — transparent flat pricing',
+    isKepThat: true,
   },
   {
     name: 'Shoeboxed',
-    tierLabel: 'Starter / Pro',
-    monthlyPrice: 9.0,
-    annualEquivalentMonthly: 8.08,
-    monthlyScanLimit: '50 / mo ($9) · 250 / mo ($29)',
-    scheduleCExports: 'Included on $29/mo Pro',
-    multiSeatTeam: 'Unlimited on paid plans',
-    priceDifferenceNote: 'Kepthat saves $12–$252/yr',
+    tierLabel: 'Starter / Lite / Classic',
+    monthlyPrice: 18.0,
+    annualEquivalentMonthly: 18.0,
+    monthlyScanLimit: 'Varies by plan (25–300 docs/mo)',
+    scheduleCExports: 'Included on Classic & Business',
+    seatInfo: '3, 5, or 10 seats depending on tier',
+    priceDifferenceNote: 'KepThat saves $120+/yr for solo filers',
   },
   {
-    name: 'QuickBooks Solopreneur',
-    tierLabel: 'Lite / Simple Start',
-    monthlyPrice: 20.0,
-    annualEquivalentMonthly: 20.0,
-    monthlyScanLimit: '2 / mo Free · Unlimited ($20)',
-    scheduleCExports: 'Schedule C checklist',
-    multiSeatTeam: '1 user ($38/mo for accountant)',
-    priceDifferenceNote: 'Kepthat saves $144/yr (60% less)',
+    name: 'QuickBooks Online',
+    tierLabel: 'Solopreneur ($20) / Simple Start ($38)',
+    monthlyPrice: 38.0,
+    annualEquivalentMonthly: 38.0,
+    monthlyScanLimit: 'Receipt capture included',
+    scheduleCExports: 'Schedule C reports (Simple Start $38/mo)',
+    seatInfo: '1 user (+ accountant access)',
+    priceDifferenceNote: 'KepThat saves $144–$360/yr vs. QB plans',
   },
   {
     name: 'Keeper Tax',
@@ -123,35 +121,35 @@ export const COMPETITOR_BENCHMARKS: CompetitorBenchmark[] = [
     monthlyPrice: 20.0,
     annualEquivalentMonthly: 16.58,
     monthlyScanLimit: 'Bank feed + receipt capture',
-    scheduleCExports: 'Annual filing at $199/yr',
-    multiSeatTeam: '1 user only',
-    priceDifferenceNote: 'Kepthat saves $121–$144/yr',
+    scheduleCExports: 'Standard plan ($199/yr) includes tax filing',
+    seatInfo: '1 user only',
+    priceDifferenceNote: 'KepThat is $121–$144/yr less (prep tool, not filing)',
   },
   {
-    name: 'Dext Business',
+    name: 'Dext',
     tierLabel: 'Business Base',
     monthlyPrice: 31.5,
     annualEquivalentMonthly: 25.21,
     monthlyScanLimit: '250 docs / mo base',
     scheduleCExports: 'Accounting sync & CSV',
-    multiSeatTeam: 'Up to 5 users',
-    priceDifferenceNote: 'Kepthat saves $224–$282/yr (74% less)',
+    seatInfo: '5 seats included',
+    priceDifferenceNote: 'KepThat saves $224–$282/yr for solo operators',
   },
   {
     name: 'Expensify',
-    tierLabel: 'Collect / Control',
-    monthlyPrice: 9.0,
-    annualEquivalentMonthly: 9.0,
-    monthlyScanLimit: 'SmartScan ($5–$36/member)',
-    scheduleCExports: 'Corporate expense reports',
-    multiSeatTeam: 'Per-member billing ($5–$36/seat)',
-    priceDifferenceNote: 'Flat team rate saves on 3+ seats',
+    tierLabel: 'Collect ($5/member) / Control ($9/member)',
+    monthlyPrice: 5.0,
+    annualEquivalentMonthly: 5.0,
+    monthlyScanLimit: 'SmartScan on paid Collect ($5/member)',
+    scheduleCExports: 'Expense reports & accounting sync',
+    seatInfo: 'Per-member billing ($5/member Collect)',
+    priceDifferenceNote: 'Collect is $5/member; KepThat includes CPA bundle',
   },
 ];
 
-export function getPlanById(tier?: PlanTier | string): ClearLedgerPlan {
-  const found = CLEARLEDGER_PLANS.find((p) => p.id === tier);
-  return found ?? CLEARLEDGER_PLANS[0];
+export function getPlanById(tier?: PlanTier | string): KepThatPlan {
+  const found = KEPTHAT_PLANS.find((p) => p.id === tier);
+  return found ?? KEPTHAT_PLANS[0];
 }
 
 export function getCurrentUsageMonth(date = new Date()): string {
@@ -163,6 +161,6 @@ export function computeStripeFee(amountUsd: number): number {
   return Math.round((amountUsd * 0.029 + 0.3) * 100) / 100;
 }
 
-export function getPlanDisplayPrice(plan: ClearLedgerPlan, cycle: BillingCycle): number {
+export function getPlanDisplayPrice(plan: KepThatPlan, cycle: BillingCycle): number {
   return cycle === 'annual' ? plan.annualMonthlyEquivalent : plan.monthlyPrice;
 }

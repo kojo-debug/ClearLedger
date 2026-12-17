@@ -1,7 +1,9 @@
 import {
   CATEGORY_META,
   TAX_CATEGORIES,
+  normalizeTaxCategory,
   type CategorySummary,
+  type MileageLogEntry,
   type MonthlySummary,
   type Receipt,
   type UserProfile,
@@ -50,11 +52,42 @@ export function formatCurrency(amount: number, currency = 'USD'): string {
   }
 }
 
+export function getReceiptHomeGross(r: Receipt): number {
+  if (typeof r.convertedAmount === 'number' && Number.isFinite(r.convertedAmount)) {
+    return r.convertedAmount;
+  }
+  return r.amount;
+}
+
+/**
+ * Fix #2 & #7:
+ * Never export sample receipts (`isSample === true`) and never include unconfirmed
+ * (`needs_review`) receipts in export totals.
+ */
+export function getNonSampleReceipts(receipts: Receipt[]): Receipt[] {
+  return receipts.filter((r) => !r.isSample);
+}
+
+export function getExportableVerifiedReceipts(receipts: Receipt[]): Receipt[] {
+  return receipts.filter((r) => !r.isSample && r.status === 'verified');
+}
+
+export function getNonSampleMileageLogs(logs: MileageLogEntry[]): MileageLogEntry[] {
+  return logs.filter((l) => !l.isSample);
+}
+
 export function computeMonthlySummaries(
   receipts: Receipt[],
-  taxRatePercent: number
+  taxRatePercent: number,
+  options: {
+    mileageLogs?: MileageLogEntry[];
+    excludeUnconfirmed?: boolean;
+    excludeSamples?: boolean;
+  } = {}
 ): MonthlySummary[] {
   const rate = Math.max(0, Math.min(100, taxRatePercent)) / 100;
+  const { mileageLogs = [], excludeUnconfirmed = false, excludeSamples = false } = options;
+
   const months: MonthlySummary[] = MONTH_NAMES.map((label, idx) => ({
     month: idx + 1,
     label,
@@ -68,13 +101,27 @@ export function computeMonthlySummaries(
   }));
 
   for (const r of receipts) {
+    if (excludeSamples && r.isSample) continue;
+    if (excludeUnconfirmed && r.status === 'needs_review') continue;
+
     const idx = Math.max(0, Math.min(11, (r.month || 1) - 1));
     const m = months[idx];
+    const homeGross = getReceiptHomeGross(r);
+    const ded = r.status === 'needs_review' && excludeUnconfirmed ? 0 : r.deductibleAmount;
+
     m.receiptCount += 1;
-    m.grossAmount += r.amount;
-    m.deductibleAmount += r.deductibleAmount;
-    m.nonDeductibleAmount += Math.max(0, r.amount - r.deductibleAmount);
-    m.taxPaid += r.taxAmount;
+    m.grossAmount += homeGross;
+    m.deductibleAmount += ded;
+    m.nonDeductibleAmount += Math.max(0, homeGross - ded);
+    m.taxPaid += r.taxAmount || 0;
+  }
+
+  for (const log of mileageLogs) {
+    if (excludeSamples && log.isSample) continue;
+    const idx = Math.max(0, Math.min(11, (log.month || 1) - 1));
+    const m = months[idx];
+    m.grossAmount += log.deductibleAmount;
+    m.deductibleAmount += log.deductibleAmount;
   }
 
   for (const m of months) {
@@ -90,15 +137,22 @@ export function computeMonthlySummaries(
 
 export function computeCategorySummaries(
   receipts: Receipt[],
-  taxRatePercent: number
+  taxRatePercent: number,
+  options: {
+    mileageLogs?: MileageLogEntry[];
+    excludeUnconfirmed?: boolean;
+    excludeSamples?: boolean;
+  } = {}
 ): CategorySummary[] {
   const rate = Math.max(0, Math.min(100, taxRatePercent)) / 100;
+  const { mileageLogs = [], excludeUnconfirmed = false, excludeSamples = false } = options;
   const map = new Map<string, CategorySummary>();
 
   for (const cat of TAX_CATEGORIES) {
     map.set(cat, {
       category: cat,
       taxLineCode: CATEGORY_META[cat].taxLineCode,
+      taxLineNumber: CATEGORY_META[cat].taxLineNumber,
       receiptCount: 0,
       grossAmount: 0,
       deductibleAmount: 0,
@@ -110,11 +164,25 @@ export function computeCategorySummaries(
   let totalDeductible = 0;
 
   for (const r of receipts) {
-    const entry = map.get(r.category) ?? map.get('Other Business Expense')!;
+    if (excludeSamples && r.isSample) continue;
+    if (excludeUnconfirmed && r.status !== 'verified') continue;
+
+    const normalized = normalizeTaxCategory(r.category);
+    const entry = map.get(normalized) ?? map.get('Other Business Expense')!;
+    const homeGross = getReceiptHomeGross(r);
     entry.receiptCount += 1;
-    entry.grossAmount += r.amount;
+    entry.grossAmount += homeGross;
     entry.deductibleAmount += r.deductibleAmount;
     totalDeductible += r.deductibleAmount;
+  }
+
+  for (const log of mileageLogs) {
+    if (excludeSamples && log.isSample) continue;
+    const entry = map.get('Vehicle & Mileage')!;
+    entry.receiptCount += 1;
+    entry.grossAmount += log.deductibleAmount;
+    entry.deductibleAmount += log.deductibleAmount;
+    totalDeductible += log.deductibleAmount;
   }
 
   const list = Array.from(map.values()).map((item) => ({
@@ -137,7 +205,7 @@ function escapeCsvCell(value: string | number): string {
   return str;
 }
 
-function triggerDownload(filename: string, content: string, mimeType: string) {
+export function triggerFileDownload(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -154,59 +222,90 @@ export function exportDetailedReceiptsCsv(
   year: number,
   taxRatePercent: number
 ) {
+  // Fix #2 & #7: exclude samples AND unconfirmed receipts from exported ledger totals
+  const exportable = getExportableVerifiedReceipts(receipts);
   const rate = Math.max(0, Math.min(100, taxRatePercent)) / 100;
+
   const headers = [
     'Date',
     'Month',
     'Vendor',
     'Category',
-    'Tax Line Reference',
+    'Schedule C Line',
     'Status',
     'Payment Method',
     'Receipt Number',
-    'Currency',
-    'Total Amount',
+    'Original Currency',
+    'Original Amount',
+    'FX Rate',
+    'Home Currency',
+    'Home Gross Amount',
     'Sales Tax',
+    'Tip Amount',
+    'Business Use %',
     'Deductible %',
     'Deductible Amount',
     'Est. Tax Savings',
+    'Business Purpose',
+    'Meal Attendees',
+    'Contractor Payee (1099)',
+    'Equipment Treatment',
+    'In-Service Date',
+    'Cloud Receipt URL',
     'Line Items',
-    'Business Notes',
+    'Notes',
   ];
 
-  const rows = receipts.map((r) => {
-    const lineCode = CATEGORY_META[r.category]?.taxLineCode ?? 'Schedule C · Line 27a';
+  const rows = exportable.map((r) => {
+    const normalized = normalizeTaxCategory(r.category);
+    const lineCode = CATEGORY_META[normalized]?.taxLineCode ?? 'Schedule C · Part V / Line 27b';
+    const homeGross = getReceiptHomeGross(r);
     const estSavings = Math.round(r.deductibleAmount * rate * 100) / 100;
     return [
       r.date,
       MONTH_NAMES[(r.month || 1) - 1] ?? '',
       r.vendor,
-      r.category,
+      normalized,
       lineCode,
       r.status,
       r.paymentMethod,
       r.receiptNumber,
-      r.currency,
+      r.currency || 'USD',
       r.amount.toFixed(2),
-      r.taxAmount.toFixed(2),
+      (r.exchangeRate ?? 1).toFixed(4),
+      r.homeCurrency || 'USD',
+      homeGross.toFixed(2),
+      (r.taxAmount || 0).toFixed(2),
+      (r.tipAmount || 0).toFixed(2),
+      `${r.businessUsePercent ?? 100}%`,
       `${r.deductiblePercent}%`,
       r.deductibleAmount.toFixed(2),
       estSavings.toFixed(2),
+      r.businessPurpose || '',
+      r.mealAttendees || '',
+      r.contractorName || '',
+      r.equipmentTreatment && r.equipmentTreatment !== 'none' ? r.equipmentTreatment : '',
+      r.inServiceDate || '',
+      r.cloudImageUrl || '',
       r.lineItemsSummary,
       r.notes,
     ].map(escapeCsvCell);
   });
 
-  const grossSum = receipts.reduce((s, r) => s + r.amount, 0);
-  const taxSum = receipts.reduce((s, r) => s + r.taxAmount, 0);
-  const dedSum = receipts.reduce((s, r) => s + r.deductibleAmount, 0);
+  const grossSum = exportable.reduce((s, r) => s + getReceiptHomeGross(r), 0);
+  const taxSum = exportable.reduce((s, r) => s + (r.taxAmount || 0), 0);
+  const tipSum = exportable.reduce((s, r) => s + (r.tipAmount || 0), 0);
+  const dedSum = exportable.reduce((s, r) => s + r.deductibleAmount, 0);
   const savSum = Math.round(dedSum * rate * 100) / 100;
 
   rows.push(
     [
-      'TOTAL',
+      'TOTAL (VERIFIED ONLY · SAMPLES EXCLUDED)',
       '',
-      `${receipts.length} receipts`,
+      `${exportable.length} confirmed receipts`,
+      '',
+      '',
+      '',
       '',
       '',
       '',
@@ -215,27 +314,44 @@ export function exportDetailedReceiptsCsv(
       '',
       grossSum.toFixed(2),
       taxSum.toFixed(2),
+      tipSum.toFixed(2),
+      '',
       '',
       dedSum.toFixed(2),
       savSum.toFixed(2),
       '',
       '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      'Estimated savings only; not tax advice.',
     ].map(escapeCsvCell)
   );
 
   const csv = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
-  triggerDownload(`Kepthat_${year}_Receipts_Ledger.csv`, csv, 'text/csv;charset=utf-8;');
+  triggerFileDownload(`KepThat_${year}_Receipts_Ledger.csv`, csv, 'text/csv;charset=utf-8;');
 }
 
 export function exportCategorySummaryCsv(
-  categories: CategorySummary[],
+  receipts: Receipt[],
+  mileageLogs: MileageLogEntry[],
+  taxRatePercent: number,
   year: number
 ) {
+  const categories = computeCategorySummaries(receipts, taxRatePercent, {
+    mileageLogs,
+    excludeUnconfirmed: true,
+    excludeSamples: true,
+  });
+
   const headers = [
     'Category',
-    'Tax Line Reference',
-    'Receipt Count',
-    'Gross Amount',
+    'Schedule C Line',
+    'Line Number',
+    'Confirmed Entries',
+    'Gross Amount (Home Currency)',
     'Deductible Amount',
     'Share of Deductions %',
     'Estimated Tax Savings',
@@ -246,6 +362,7 @@ export function exportCategorySummaryCsv(
     [
       c.category,
       c.taxLineCode,
+      c.taxLineNumber,
       c.receiptCount,
       c.grossAmount.toFixed(2),
       c.deductibleAmount.toFixed(2),
@@ -255,18 +372,26 @@ export function exportCategorySummaryCsv(
   );
 
   const csv = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
-  triggerDownload(`Kepthat_${year}_Tax_Category_Summary.csv`, csv, 'text/csv;charset=utf-8;');
+  triggerFileDownload(`KepThat_${year}_Schedule_C_Summary.csv`, csv, 'text/csv;charset=utf-8;');
 }
 
 export function exportMonthlySummaryCsv(
-  monthly: MonthlySummary[],
+  receipts: Receipt[],
+  mileageLogs: MileageLogEntry[],
+  taxRatePercent: number,
   year: number
 ) {
+  const monthly = computeMonthlySummaries(receipts, taxRatePercent, {
+    mileageLogs,
+    excludeUnconfirmed: true,
+    excludeSamples: true,
+  });
+
   const headers = [
     'Month',
-    'Receipt Count',
+    'Confirmed Receipt Count',
     'Gross Spend',
-    'Deductible Amount',
+    'Deductible Amount (incl. Mileage)',
     'Non-Deductible Amount',
     'Sales Tax Paid',
     'Estimated Tax Savings',
@@ -285,42 +410,64 @@ export function exportMonthlySummaryCsv(
   );
 
   const csv = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.join(','))].join('\n');
-  triggerDownload(`Kepthat_${year}_Monthly_Summary.csv`, csv, 'text/csv;charset=utf-8;');
+  triggerFileDownload(`KepThat_${year}_Monthly_Summary.csv`, csv, 'text/csv;charset=utf-8;');
 }
 
 export function exportJsonBackup(
   receipts: Receipt[],
+  mileageLogs: MileageLogEntry[],
   profile: UserProfile | null,
   year: number
 ) {
+  const exportable = getExportableVerifiedReceipts(receipts);
+  const nonSampleMileage = getNonSampleMileageLogs(mileageLogs);
+
   const payload = {
     exportedAt: new Date().toISOString(),
     taxYear: year,
     businessName: profile?.businessName || profile?.displayName || '',
     defaultTaxRatePercent: profile?.defaultTaxRate ?? 25,
     currency: profile?.currency ?? 'USD',
-    receiptCount: receipts.length,
-    receipts: receipts.map((r) => ({
+    vehicleDeductionMethod: profile?.vehicleDeductionMethod ?? 'unset',
+    disclaimer:
+      'KepThat estimates potential tax deductions and savings for recordkeeping purposes only and does not provide tax, legal, or accounting advice.',
+    confirmedReceiptCount: exportable.length,
+    excludedUnconfirmedCount: receipts.filter((r) => !r.isSample && r.status === 'needs_review').length,
+    excludedSampleCount: receipts.filter((r) => r.isSample).length,
+    receipts: exportable.map((r) => ({
       id: r.id,
       date: r.date,
       vendor: r.vendor,
-      category: r.category,
+      category: normalizeTaxCategory(r.category),
+      scheduleCLine: CATEGORY_META[normalizeTaxCategory(r.category)].taxLineCode,
       amount: r.amount,
-      taxAmount: r.taxAmount,
       currency: r.currency,
+      exchangeRate: r.exchangeRate ?? 1,
+      homeCurrency: r.homeCurrency || 'USD',
+      convertedAmount: getReceiptHomeGross(r),
+      taxAmount: r.taxAmount,
+      tipAmount: r.tipAmount ?? 0,
+      businessUsePercent: r.businessUsePercent ?? 100,
       deductiblePercent: r.deductiblePercent,
       deductibleAmount: r.deductibleAmount,
       status: r.status,
       paymentMethod: r.paymentMethod,
       receiptNumber: r.receiptNumber,
+      businessPurpose: r.businessPurpose || '',
+      mealAttendees: r.mealAttendees || '',
+      contractorName: r.contractorName || '',
+      equipmentTreatment: r.equipmentTreatment || 'none',
+      inServiceDate: r.inServiceDate || '',
+      cloudImageUrl: r.cloudImageUrl || '',
       lineItemsSummary: r.lineItemsSummary,
       notes: r.notes,
       ocrConfidence: r.ocrConfidence,
     })),
+    mileageLogs: nonSampleMileage,
   };
 
-  triggerDownload(
-    `Kepthat_${year}_Cloud_Backup.json`,
+  triggerFileDownload(
+    `KepThat_${year}_Cloud_Backup.json`,
     JSON.stringify(payload, null, 2),
     'application/json;charset=utf-8;'
   );
