@@ -49,7 +49,7 @@ export const KEPTHAT_PLANS: KepThatPlan[] = [
       '250 AI OCR receipt scans / month with line-item, tip & FX extraction',
       'One-click "Send to My CPA" HTML package with all receipt images',
       'Schedule C Lines 8–30 + Part V / 27b mapping & 1099-NEC $2,000+ tracker',
-      'Equipment >$2,500 de minimis prompts, hotel bill split & duplicate alerts',
+      'Equipment rules (de minimis up to $2,500, Section 179 above), hotel bill split & duplicate alerts',
     ],
   },
   {
@@ -80,6 +80,7 @@ export interface CompetitorBenchmark {
   scheduleCExports: string;
   seatInfo: string;
   priceDifferenceNote: string;
+  sourceUrl?: string;
   isKepThat?: boolean;
 }
 
@@ -97,17 +98,19 @@ export const COMPETITOR_BENCHMARKS: CompetitorBenchmark[] = [
   },
   {
     name: 'Shoeboxed',
-    tierLabel: 'Starter / Lite / Classic',
-    monthlyPrice: 18.0,
-    annualEquivalentMonthly: 18.0,
-    monthlyScanLimit: 'Varies by plan (25–300 docs/mo)',
-    scheduleCExports: 'Included on Classic & Business',
-    seatInfo: '3, 5, or 10 seats depending on tier',
-    priceDifferenceNote: 'KepThat saves $120+/yr for solo filers',
+    sourceUrl: 'https://www.shoeboxed.com/pricing',
+    tierLabel: 'Starter ($9) / Pro ($29) / Plus ($79)',
+    monthlyPrice: 29.0,
+    annualEquivalentMonthly: 29.0,
+    monthlyScanLimit: '50 / 250 / 1,000 docs per month',
+    scheduleCExports: 'Expense reports & accounting exports',
+    seatInfo: 'Varies by plan',
+    priceDifferenceNote: 'Pro is $29/mo for 250 docs; KepThat Solo Pro is $7.99 for 250 scans',
   },
   {
     name: 'QuickBooks Online',
-    tierLabel: 'Solopreneur ($20) / Simple Start ($38)',
+    sourceUrl: 'https://quickbooks.intuit.com/pricing/',
+    tierLabel: 'Lite ($20) / Simple Start ($38)',
     monthlyPrice: 38.0,
     annualEquivalentMonthly: 38.0,
     monthlyScanLimit: 'Receipt capture included',
@@ -117,6 +120,7 @@ export const COMPETITOR_BENCHMARKS: CompetitorBenchmark[] = [
   },
   {
     name: 'Keeper Tax',
+    sourceUrl: 'https://www.keepertax.com/pricing',
     tierLabel: 'Deductions Only / Standard',
     monthlyPrice: 20.0,
     annualEquivalentMonthly: 16.58,
@@ -127,6 +131,7 @@ export const COMPETITOR_BENCHMARKS: CompetitorBenchmark[] = [
   },
   {
     name: 'Dext',
+    sourceUrl: 'https://dext.com/us/pricing',
     tierLabel: 'Business Base',
     monthlyPrice: 31.5,
     annualEquivalentMonthly: 25.21,
@@ -137,6 +142,7 @@ export const COMPETITOR_BENCHMARKS: CompetitorBenchmark[] = [
   },
   {
     name: 'Expensify',
+    sourceUrl: 'https://www.expensify.com/pricing',
     tierLabel: 'Collect ($5/member) / Control ($9/member)',
     monthlyPrice: 5.0,
     annualEquivalentMonthly: 5.0,
@@ -163,4 +169,23 @@ export function computeStripeFee(amountUsd: number): number {
 
 export function getPlanDisplayPrice(plan: KepThatPlan, cycle: BillingCycle): number {
   return cycle === 'annual' ? plan.annualMonthlyEquivalent : plan.monthlyPrice;
+}
+
+export type PaidFeature = 'cpa_package' | 'summary_csv' | 'json_backup';
+
+const FEATURE_MIN_TIER: Record<PaidFeature, PlanTier> = {
+  cpa_package: 'solo_pro',
+  summary_csv: 'business',
+  json_backup: 'business',
+};
+
+const TIER_RANK: Record<PlanTier, number> = { starter: 0, solo_pro: 1, business: 2 };
+
+/** Which plan a feature needs, matching what the pricing cards promise. */
+export function requiredPlanFor(feature: PaidFeature): KepThatPlan {
+  return getPlanById(FEATURE_MIN_TIER[feature]);
+}
+
+export function planAllows(tier: PlanTier | undefined, feature: PaidFeature): boolean {
+  return TIER_RANK[tier ?? 'starter'] >= TIER_RANK[FEATURE_MIN_TIER[feature]];
 }

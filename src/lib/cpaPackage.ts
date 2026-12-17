@@ -15,6 +15,11 @@ import {
   type Receipt,
   type UserProfile,
 } from '../types/receipt';
+import {
+  applyVehicleMethod,
+  DE_MINIMIS_LIMIT,
+  EQUIPMENT_TREATMENT_LABELS,
+} from './taxRules';
 
 export interface ContractorSummary {
   contractorName: string;
@@ -183,7 +188,12 @@ export function buildCpaPackageData(params: {
   profile: UserProfile | null;
   year: number;
 }): CpaPackageData {
-  const { receipts, mileageLogs, profile, year } = params;
+  const { profile, year } = params;
+  // Apply the vehicle election once so line 9 never adds fuel receipts and mileage together.
+  const vehicleView = applyVehicleMethod(params.receipts, params.mileageLogs, profile?.vehicleDeductionMethod);
+  const receipts: Receipt[] = vehicleView.receipts;
+  const mileageLogs = params.mileageLogs;
+  const countedMileageIds = new Set(vehicleView.countedMileageLogs.map((m) => m.id));
   const taxRatePercent = profile?.defaultTaxRate ?? 25;
   const homeCurrency = profile?.currency || 'USD';
 
@@ -196,11 +206,12 @@ export function buildCpaPackageData(params: {
   const nonSampleMileage = getNonSampleMileageLogs(mileageLogs);
   const mileageTotalMiles =
     Math.round(nonSampleMileage.reduce((s, m) => s + m.miles, 0) * 10) / 10;
+  const countedMileage = nonSampleMileage.filter((m) => countedMileageIds.has(m.id));
   const mileageTotalDeduction =
-    Math.round(nonSampleMileage.reduce((s, m) => s + m.deductibleAmount, 0) * 100) / 100;
+    Math.round(countedMileage.reduce((s, m) => s + m.deductibleAmount, 0) * 100) / 100;
 
   const scheduleCLines = computeCategorySummaries(confirmedReceipts, taxRatePercent, {
-    mileageLogs: nonSampleMileage,
+    mileageLogs: countedMileage,
     excludeUnconfirmed: true,
     excludeSamples: true,
   }).filter((line) => line.receiptCount > 0);
@@ -220,19 +231,27 @@ export function buildCpaPackageData(params: {
   for (const r of confirmedReceipts) {
     const cat = normalizeTaxCategory(r.category);
     const gross = getReceiptHomeGross(r);
-    if (cat === 'Equipment & Hardware' && gross > 2500) {
-      if (!r.equipmentTreatment || r.equipmentTreatment === 'none') {
+    if (cat === 'Equipment & Hardware') {
+      const treatment = r.equipmentTreatment || 'none';
+      if (treatment === 'none') {
         openQuestions.push({
           severity: 'high',
-          topic: 'Equipment Over $2,500 Missing Treatment',
-          detail: `${r.date} · ${r.vendor} (${formatCurrency(gross, homeCurrency)}) — confirm §1.263(a)-1(f) $2,500 de minimis vs. Section 179/MACRS depreciation.`,
+          topic: `Equipment over ${formatCurrency(DE_MINIMIS_LIMIT, 'USD')} needs a treatment`,
+          detail: `${r.date} · ${r.vendor} (${formatCurrency(gross, homeCurrency)}). Too large for the de minimis safe harbor: choose Section 179, bonus depreciation or regular MACRS depreciation (Form 4562).`,
+          receiptId: r.id,
+        });
+      } else if (treatment === 'de_minimis') {
+        openQuestions.push({
+          severity: 'medium',
+          topic: 'De minimis election statement',
+          detail: `${r.date} · ${r.vendor} (${formatCurrency(gross, homeCurrency)}) expensed on line 22 under the $2,500 de minimis safe harbor. Attach the §1.263(a)-1(f) election statement to the return.`,
           receiptId: r.id,
         });
       } else if (!r.inServiceDate) {
         openQuestions.push({
           severity: 'medium',
-          topic: 'Equipment Missing In-Service Date',
-          detail: `${r.date} · ${r.vendor} (${r.equipmentTreatment}) — supply exact in-service date for CPA asset schedule.`,
+          topic: 'Equipment missing in-service date',
+          detail: `${r.date} · ${r.vendor} (${EQUIPMENT_TREATMENT_LABELS[treatment]}). Add the date it was placed in service for Form 4562.`,
           receiptId: r.id,
         });
       }
@@ -305,7 +324,24 @@ export function buildCpaPackageData(params: {
     openQuestions.push({
       severity: 'high',
       topic: 'Vehicle Deduction Method Unset',
-      detail: 'Confirm whether client elects IRS Standard Mileage Rate or Actual Vehicle Expenses for Line 9.',
+      detail: `Confirm Standard Mileage Rate vs. Actual Vehicle Expenses for Line 9. Totals here assume ${
+        vehicleView.method === 'mileage'
+          ? 'standard mileage (fuel and repair receipts left out; parking and tolls kept)'
+          : 'actual expenses (mileage log kept as proof of business use, not added)'
+      }.`,
+    });
+  }
+  const droppedVehicle = confirmedReceipts.filter(
+    (r) => (r as { excludedByMileageMethod?: boolean }).excludedByMileageMethod
+  );
+  if (droppedVehicle.length > 0) {
+    openQuestions.push({
+      severity: 'medium',
+      topic: 'Vehicle receipts left out under standard mileage',
+      detail: `${droppedVehicle.length} fuel/repair receipt(s) totaling ${formatCurrency(
+        droppedVehicle.reduce((s, r) => s + getReceiptHomeGross(r), 0),
+        homeCurrency
+      )} are kept for records but not deducted, because the standard mileage rate already covers them.`,
     });
   }
 
@@ -359,7 +395,9 @@ function escapeHtml(text: string): string {
  * Schedule C line totals, open questions, 1099-NEC tracker, mileage log,
  * and every available receipt image embedded.
  */
-export async function downloadCpaPackageHtml(pkg: CpaPackageData): Promise<{ embeddedImages: number }> {
+export async function buildCpaPackageHtml(
+  pkg: CpaPackageData
+): Promise<{ html: string; filename: string; embeddedImages: number }> {
   const imageMap = new Map<string, string>();
   const allRealReceipts = [...pkg.confirmedReceipts, ...pkg.excludedNeedsReview];
 
@@ -539,12 +577,41 @@ export async function downloadCpaPackageHtml(pkg: CpaPackageData): Promise<{ emb
 </body>
 </html>`;
 
-  triggerFileDownload(
-    `KepThat_${pkg.taxYear}_CPA_Package.html`,
-    html,
-    'text/html;charset=utf-8;'
-  );
-  return { embeddedImages: imageMap.size };
+  return { html, filename: `KepThat_${pkg.taxYear}_CPA_Package.html`, embeddedImages: imageMap.size };
+}
+
+export async function downloadCpaPackageHtml(pkg: CpaPackageData): Promise<{ embeddedImages: number }> {
+  const { html, filename, embeddedImages } = await buildCpaPackageHtml(pkg);
+  triggerFileDownload(filename, html, 'text/html;charset=utf-8;');
+  return { embeddedImages };
+}
+
+/**
+ * On phones, opens the share sheet (Mail, Messages, AirDrop, Drive) with the package attached.
+ * Falls back to a download where the browser can't share files.
+ */
+export async function shareOrDownloadCpaPackage(
+  pkg: CpaPackageData
+): Promise<{ embeddedImages: number; method: 'shared' | 'downloaded' | 'cancelled' }> {
+  const { html, filename, embeddedImages } = await buildCpaPackageHtml(pkg);
+  const file = new File([html], filename, { type: 'text/html' });
+  const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
+  if (typeof nav.share === 'function' && nav.canShare?.({ files: [file] })) {
+    try {
+      await nav.share({
+        files: [file],
+        title: `${pkg.businessName} ${pkg.taxYear} receipts for my accountant`,
+        text: `My ${pkg.taxYear} Schedule C receipts and totals from KepThat.`,
+      });
+      return { embeddedImages, method: 'shared' };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { embeddedImages, method: 'cancelled' };
+      }
+    }
+  }
+  triggerFileDownload(filename, html, 'text/html;charset=utf-8;');
+  return { embeddedImages, method: 'downloaded' };
 }
 
 export function downloadCpaPackageJson(pkg: CpaPackageData) {

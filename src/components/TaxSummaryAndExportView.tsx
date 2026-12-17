@@ -36,6 +36,7 @@ import {
   downloadCpaPackageJson,
   KEPTHAT_DISCLAIMER,
 } from '../lib/cpaPackage';
+import { applyVehicleMethod } from '../lib/taxRules';
 import { MonthlySummaryChart } from './MonthlySummaryChart';
 import { CategoryDonutChart } from './CategoryDonutChart';
 
@@ -51,17 +52,29 @@ interface TaxSummaryAndExportViewProps {
     currency: string;
   }) => Promise<void>;
   onOpenInbox?: () => void;
+  /** Exports live on the Report screen (with plan limits); hide the duplicates here. */
+  showExports?: boolean;
+  showPreferences?: boolean;
 }
 
 export function TaxSummaryAndExportView({
   mode,
   year,
-  receipts,
-  mileageLogs,
+  receipts: rawReceipts,
+  mileageLogs: rawMileageLogs,
   profile,
   onUpdateProfile,
   onOpenInbox,
+  showExports = true,
+  showPreferences = true,
 }: TaxSummaryAndExportViewProps) {
+  // Vehicle election decides whether fuel receipts or the mileage log feed line 9 (never both).
+  const vehicleView = useMemo(
+    () => applyVehicleMethod(rawReceipts, rawMileageLogs, profile?.vehicleDeductionMethod),
+    [rawReceipts, rawMileageLogs, profile?.vehicleDeductionMethod]
+  );
+  const receipts: Receipt[] = vehicleView.receipts;
+  const mileageLogs = vehicleView.countedMileageLogs;
   const [businessName, setBusinessName] = useState(profile?.businessName || '');
   const [taxRate, setTaxRate] = useState(String(profile?.defaultTaxRate ?? 25));
   const [currency, setCurrency] = useState(profile?.currency || 'USD');
@@ -114,12 +127,12 @@ export function TaxSummaryAndExportView({
   const cpaPackage = useMemo(
     () =>
       buildCpaPackageData({
-        receipts,
-        mileageLogs,
+        receipts: rawReceipts,
+        mileageLogs: rawMileageLogs,
         profile,
         year,
       }),
-    [receipts, mileageLogs, profile, year]
+    [rawReceipts, rawMileageLogs, profile, year]
   );
 
   const mileageDeductionTotal = nonSampleMileage.reduce((s, m) => s + m.deductibleAmount, 0);
@@ -238,6 +251,8 @@ export function TaxSummaryAndExportView({
         </div>
       </div>
 
+      {showExports && (
+        <>
       {/* Fix #16: Send to My CPA Package */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 no-print">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -380,6 +395,9 @@ export function TaxSummaryAndExportView({
           </div>
         </div>
       </div>
+
+        </>
+      )}
 
       {/* Fix #13: 1099-NEC Contractor Tracker ($2,000+ Threshold) */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print-break-inside-avoid">
@@ -626,7 +644,7 @@ export function TaxSummaryAndExportView({
       </div>
 
       {/* Preferences */}
-      {mode === 'tax-summary' && (
+      {mode === 'tax-summary' && showPreferences && (
         <form
           onSubmit={handleSaveSettings}
           className="bg-white border border-slate-200 rounded-xl p-6 no-print"

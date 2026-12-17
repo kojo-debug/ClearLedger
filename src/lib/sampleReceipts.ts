@@ -178,7 +178,7 @@ export function buildSampleReceipts(year: number): ReceiptFormValues[] {
       contractorName: '',
       equipmentTreatment: 'none',
       inServiceDate: `${year}-05-05`,
-      notes: 'Exceeds $2,500 de minimis safe harbor — confirm de minimis vs depreciation in Review Inbox',
+      notes: 'Over the $2,500 de minimis limit — choose Section 179, bonus or regular depreciation',
       lineItemsSummary: '16-inch MacBook Pro M4 Max Workstation',
       ocrConfidence: 'medium',
       hasLocalImage: false,

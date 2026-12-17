@@ -8,6 +8,7 @@ import {
   type Receipt,
   type UserProfile,
 } from '../types/receipt';
+import { reportingCategory } from './taxRules';
 
 const MONTH_NAMES = [
   'January',
@@ -167,7 +168,7 @@ export function computeCategorySummaries(
     if (excludeSamples && r.isSample) continue;
     if (excludeUnconfirmed && r.status !== 'verified') continue;
 
-    const normalized = normalizeTaxCategory(r.category);
+    const normalized = reportingCategory({ ...r, category: normalizeTaxCategory(r.category) });
     const entry = map.get(normalized) ?? map.get('Other Business Expense')!;
     const homeGross = getReceiptHomeGross(r);
     entry.receiptCount += 1;
@@ -258,7 +259,8 @@ export function exportDetailedReceiptsCsv(
 
   const rows = exportable.map((r) => {
     const normalized = normalizeTaxCategory(r.category);
-    const lineCode = CATEGORY_META[normalized]?.taxLineCode ?? 'Schedule C · Part V / Line 27b';
+    const lineCode =
+      CATEGORY_META[reportingCategory({ ...r, category: normalized })]?.taxLineCode ?? 'Schedule C · Part V / Line 27b';
     const homeGross = getReceiptHomeGross(r);
     const estSavings = Math.round(r.deductibleAmount * rate * 100) / 100;
     return [
@@ -439,7 +441,8 @@ export function exportJsonBackup(
       date: r.date,
       vendor: r.vendor,
       category: normalizeTaxCategory(r.category),
-      scheduleCLine: CATEGORY_META[normalizeTaxCategory(r.category)].taxLineCode,
+      scheduleCLine:
+        CATEGORY_META[reportingCategory({ ...r, category: normalizeTaxCategory(r.category) })].taxLineCode,
       amount: r.amount,
       currency: r.currency,
       exchangeRate: r.exchangeRate ?? 1,
