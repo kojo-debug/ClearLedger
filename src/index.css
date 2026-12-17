@@ -1,52 +1,59 @@
 @import "tailwindcss";
 
 /*
- * KepThat visual system: carbon-copy receipt books.
- * White slips, carbon-blue ink, and a yellow highlighter for anything that still needs you.
- * The emerald and slate scales are remapped so older screens pick up the same ink colors.
+ * KepThat visual system: carbon-copy receipt books with semantic financial ink.
+ * White slips, carbon-blue primary actions, jade-emerald tax savings, and highlighter yellow for items needing review.
  */
 @theme {
   --font-sans: "Archivo", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Archivo", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Archivo", ui-sans-serif, system-ui, sans-serif;
 
-  --color-paper: #f4f5f9;
+  --color-paper: #f3f5fa;
   --color-slip: #ffffff;
-  --color-ink: #171a33;
-  --color-ink-soft: #474b6b;
-  --color-muted: #6a6f90;
-  --color-rule: #dcdfea;
+  --color-ink: #141830;
+  --color-ink-soft: #464b6b;
+  --color-muted: #646a8c;
+  --color-rule: #dce0ec;
   --color-carbon: #2c34c9;
-  --color-carbon-deep: #1d2392;
-  --color-carbon-wash: #e8eafc;
-  --color-hi: #ffe45c;
-  --color-hi-deep: #8a6d00;
-  --color-dupe: #f9d6dc;
-  --color-dupe-ink: #8c2238;
+  --color-carbon-deep: #1e2496;
+  --color-carbon-wash: #eaecfd;
+  --color-sage: #059669;
+  --color-sage-deep: #047857;
+  --color-sage-ink: #065f46;
+  --color-sage-wash: #e8f8f2;
+  --color-teal: #0891b2;
+  --color-teal-wash: #e6f6fa;
+  --color-plum: #6d28d9;
+  --color-plum-wash: #f2ecfe;
+  --color-hi: #ffe359;
+  --color-hi-deep: #855e00;
+  --color-dupe: #fde7ec;
+  --color-dupe-ink: #9f1239;
 
-  --color-emerald-50: #eef0fd;
-  --color-emerald-100: #dde1fb;
-  --color-emerald-200: #bcc3f6;
-  --color-emerald-300: #929def;
-  --color-emerald-400: #6672e5;
-  --color-emerald-500: #444fda;
-  --color-emerald-600: #2c34c9;
-  --color-emerald-700: #232aa6;
-  --color-emerald-800: #1d2384;
-  --color-emerald-900: #191e66;
-  --color-emerald-950: #10133f;
+  --color-emerald-50: #ecfdf5;
+  --color-emerald-100: #d1fae5;
+  --color-emerald-200: #a7f3d0;
+  --color-emerald-300: #6ee7b7;
+  --color-emerald-400: #34d399;
+  --color-emerald-500: #10b981;
+  --color-emerald-600: #059669;
+  --color-emerald-700: #047857;
+  --color-emerald-800: #065f46;
+  --color-emerald-900: #064e3b;
+  --color-emerald-950: #022c22;
 
-  --color-slate-50: #f7f8fb;
-  --color-slate-100: #eef0f6;
-  --color-slate-200: #dcdfea;
+  --color-slate-50: #f7f8fc;
+  --color-slate-100: #eef0f7;
+  --color-slate-200: #dce0ec;
   --color-slate-300: #c2c6d8;
-  --color-slate-400: #9095b2;
-  --color-slate-500: #5e6384;
-  --color-slate-600: #474b6b;
-  --color-slate-700: #353956;
-  --color-slate-800: #252842;
-  --color-slate-900: #171a33;
-  --color-slate-950: #0e1024;
+  --color-slate-400: #8e94b2;
+  --color-slate-500: #5d6384;
+  --color-slate-600: #464b6b;
+  --color-slate-700: #343856;
+  --color-slate-800: #232742;
+  --color-slate-900: #141830;
+  --color-slate-950: #0c0f22;
 }
 
 @layer base {
@@ -250,7 +257,7 @@
   }
 }
 
-/* Older summary screens use this as a dark header band; it is now solid ink. */
+/* Summary header bands use deep indigo ink with subtle emerald-slate warmth. */
 .kepthat-3d-hero {
-  background-color: var(--color-ink);
+  background: linear-gradient(135deg, #141830 0%, #1d2554 58%, #153642 100%);
 }

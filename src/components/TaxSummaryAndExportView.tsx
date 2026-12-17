@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -24,11 +24,16 @@ import {
   exportDetailedReceiptsCsv,
   exportJsonBackup,
   exportMonthlySummaryCsv,
+  filterMileageByPeriod,
+  filterReceiptsByPeriod,
   formatCurrency,
+  formatExportPeriodLabel,
   getExportableVerifiedReceipts,
   getNonSampleMileageLogs,
   getReceiptHomeGross,
+  MONTH_NAMES,
 } from '../lib/exportReports';
+import { getCountryTaxConfig } from '../lib/countryTaxRules';
 import {
   buildCpaPackageData,
   computeContractorSummaries,
@@ -68,13 +73,36 @@ export function TaxSummaryAndExportView({
   showExports = true,
   showPreferences = true,
 }: TaxSummaryAndExportViewProps) {
-  // Vehicle election decides whether fuel receipts or the mileage log feed line 9 (never both).
+  const country = 'US' as const;
+  const countryCfg = getCountryTaxConfig(country);
+  const categoryTableRef = useRef<HTMLDivElement | null>(null);
+
+  const [exportScope, setExportScope] = useState<'yearly' | 'monthly'>('yearly');
+  const [exportMonth, setExportMonth] = useState<number>(() => new Date().getMonth() + 1);
+  const activeMonth = exportScope === 'monthly' ? exportMonth : null;
+  const periodLabel = formatExportPeriodLabel(year, activeMonth);
+
+  const scopedRawReceipts = useMemo(
+    () => filterReceiptsByPeriod(rawReceipts, activeMonth),
+    [rawReceipts, activeMonth]
+  );
+  const scopedRawMileage = useMemo(
+    () => filterMileageByPeriod(rawMileageLogs, activeMonth),
+    [rawMileageLogs, activeMonth]
+  );
+
+  // Vehicle election decides whether fuel receipts or the mileage log feed vehicle expenses (never both).
   const vehicleView = useMemo(
+    () => applyVehicleMethod(scopedRawReceipts, scopedRawMileage, profile?.vehicleDeductionMethod),
+    [scopedRawReceipts, scopedRawMileage, profile?.vehicleDeductionMethod]
+  );
+  const fullYearVehicleView = useMemo(
     () => applyVehicleMethod(rawReceipts, rawMileageLogs, profile?.vehicleDeductionMethod),
     [rawReceipts, rawMileageLogs, profile?.vehicleDeductionMethod]
   );
   const receipts: Receipt[] = vehicleView.receipts;
   const mileageLogs = vehicleView.countedMileageLogs;
+
   const [businessName, setBusinessName] = useState(profile?.businessName || '');
   const [taxRate, setTaxRate] = useState(String(profile?.defaultTaxRate ?? 25));
   const [currency, setCurrency] = useState(profile?.currency || 'USD');
@@ -90,10 +118,10 @@ export function TaxSummaryAndExportView({
     setCurrency(profile.currency || 'USD');
   }, [profile]);
 
-  const effectiveTaxRate = profile?.defaultTaxRate ?? 25;
-  const activeCurrency = profile?.currency || 'USD';
+  const effectiveTaxRate = profile?.defaultTaxRate ?? countryCfg.defaultTaxRate;
+  const activeCurrency = profile?.currency || countryCfg.defaultCurrency;
 
-  // Fix #2 & #7: Confirmed, non-sample entries only for exports & Schedule C totals
+  // Fix #2 & #7: Confirmed, non-sample entries only for exports & tax totals
   const exportableReceipts = useMemo(() => getExportableVerifiedReceipts(receipts), [receipts]);
   const nonSampleMileage = useMemo(() => getNonSampleMileageLogs(mileageLogs), [mileageLogs]);
   const excludedUnconfirmedCount = useMemo(
@@ -108,21 +136,25 @@ export function TaxSummaryAndExportView({
         mileageLogs,
         excludeUnconfirmed: true,
         excludeSamples: true,
+        country,
       }),
-    [receipts, mileageLogs, effectiveTaxRate]
+    [receipts, mileageLogs, effectiveTaxRate, country]
   );
 
   const monthlySummaries: MonthlySummary[] = useMemo(
     () =>
-      computeMonthlySummaries(receipts, effectiveTaxRate, {
-        mileageLogs,
+      computeMonthlySummaries(fullYearVehicleView.receipts, effectiveTaxRate, {
+        mileageLogs: fullYearVehicleView.countedMileageLogs,
         excludeUnconfirmed: true,
         excludeSamples: true,
       }),
-    [receipts, mileageLogs, effectiveTaxRate]
+    [fullYearVehicleView, effectiveTaxRate]
   );
 
-  const contractorSummaries = useMemo(() => computeContractorSummaries(receipts), [receipts]);
+  const contractorSummaries = useMemo(
+    () => computeContractorSummaries(receipts, countryCfg.contractorThreshold),
+    [receipts, countryCfg.contractorThreshold]
+  );
 
   const cpaPackage = useMemo(
     () =>
@@ -131,8 +163,9 @@ export function TaxSummaryAndExportView({
         mileageLogs: rawMileageLogs,
         profile,
         year,
+        month: activeMonth,
       }),
-    [rawReceipts, rawMileageLogs, profile, year]
+    [rawReceipts, rawMileageLogs, profile, year, activeMonth]
   );
 
   const mileageDeductionTotal = nonSampleMileage.reduce((s, m) => s + m.deductibleAmount, 0);
@@ -142,6 +175,11 @@ export function TaxSummaryAndExportView({
     exportableReceipts.reduce((s, r) => s + r.deductibleAmount, 0) + mileageDeductionTotal;
   const totalSalesTax = exportableReceipts.reduce((s, r) => s + (r.taxAmount || 0), 0);
   const totalSavings = totalDeductible * (effectiveTaxRate / 100);
+
+  const contractorThresholdFormatted =
+    countryCfg.contractorThreshold > 0
+      ? formatCurrency(countryCfg.contractorThreshold, countryCfg.defaultCurrency)
+      : '';
 
   const handleSaveSettings = async (e: FormEvent) => {
     e.preventDefault();
@@ -166,7 +204,7 @@ export function TaxSummaryAndExportView({
     try {
       const { embeddedImages } = await downloadCpaPackageHtml(cpaPackage);
       setCpaNotice(
-        `CPA Package downloaded (${cpaPackage.scheduleCLines.length} Schedule C lines, ${cpaPackage.openQuestions.length} open questions, ${embeddedImages} receipt images).`
+        `Accountant package downloaded for ${periodLabel} (${cpaPackage.scheduleCLines.length} tax lines, ${cpaPackage.openQuestions.length} open questions, ${embeddedImages} receipt images).`
       );
     } finally {
       setBuildingCpa(false);
@@ -177,21 +215,60 @@ export function TaxSummaryAndExportView({
     <div className="space-y-6">
       {/* Deep-Navy Tax Summary Header */}
       <div className="rounded-xl kepthat-3d-hero text-white border border-slate-800 px-5 sm:px-6 py-5 no-print">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-800">
+          <div className="text-xs text-slate-300">
+            <span className="font-semibold text-white">{countryCfg.name}</span> · {countryCfg.formName}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setExportScope('yearly')}
+              className={`px-2.5 py-1 text-xs rounded-md font-medium cursor-pointer ${
+                exportScope === 'yearly' ? 'bg-white text-slate-900' : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              Yearly ({year})
+            </button>
+            <button
+              type="button"
+              onClick={() => setExportScope('monthly')}
+              className={`px-2.5 py-1 text-xs rounded-md font-medium cursor-pointer ${
+                exportScope === 'monthly' ? 'bg-white text-slate-900' : 'bg-slate-800 text-slate-300'
+              }`}
+            >
+              Monthly
+            </button>
+            {exportScope === 'monthly' && (
+              <select
+                aria-label="Export month"
+                value={exportMonth}
+                onChange={(e) => setExportMonth(Number(e.target.value))}
+                className="px-2 py-1 text-xs rounded-md bg-slate-800 text-white border border-slate-700"
+              >
+                {MONTH_NAMES.map((mName, idx) => (
+                  <option key={mName} value={idx + 1}>
+                    {mName}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
           <div>
-            <div className="text-[11px] text-slate-400">{year} Confirmed Gross</div>
+            <div className="text-[11px] text-slate-400">{periodLabel} Confirmed Gross</div>
             <div className="text-xl font-semibold font-mono tabular-nums text-white mt-0.5">
               {formatCurrency(totalGross, activeCurrency)}
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-400">Confirmed Schedule C Deductible</div>
+            <div className="text-[11px] text-slate-400">Confirmed {countryCfg.formShortName} Deductible</div>
             <div className="text-xl font-semibold font-mono tabular-nums text-emerald-400 mt-0.5">
               {formatCurrency(totalDeductible, activeCurrency)}
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-slate-400">Sales Tax Tracked</div>
+            <div className="text-[11px] text-slate-400">Sales Tax / VAT Tracked</div>
             <div className="text-xl font-semibold font-mono tabular-nums text-slate-200 mt-0.5">
               {formatCurrency(totalSalesTax, activeCurrency)}
             </div>
@@ -211,7 +288,7 @@ export function TaxSummaryAndExportView({
           <div className="flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <span>
-              Export totals exclude{' '}
+              {periodLabel} export totals exclude{' '}
               {excludedUnconfirmedCount > 0 && (
                 <strong>{excludedUnconfirmedCount} Needs Review receipt(s)</strong>
               )}
@@ -237,8 +314,15 @@ export function TaxSummaryAndExportView({
           <MonthlySummaryChart
             months={monthlySummaries}
             currency={activeCurrency}
-            selectedMonth={null}
-            onSelectMonth={() => {}}
+            selectedMonth={activeMonth}
+            onSelectMonth={(m) => {
+              if (m === null) {
+                setExportScope('yearly');
+              } else {
+                setExportScope('monthly');
+                setExportMonth(m);
+              }
+            }}
           />
         </div>
         <div className="xl:col-span-4">
@@ -246,170 +330,199 @@ export function TaxSummaryAndExportView({
             year={year}
             currency={activeCurrency}
             categories={categorySummaries}
-            onViewAll={() => {}}
+            onViewAll={() =>
+              categoryTableRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
           />
         </div>
       </div>
 
       {showExports && (
         <>
-      {/* Fix #16: Send to My CPA Package */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 no-print">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
-              <FolderArchive className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Send to My CPA · {year} Review Package
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Generates a single shareable file with Schedule C totals by line, {cpaPackage.openQuestions.length} open CPA questions, 1099-NEC tracker, mileage log, and all embedded receipt images.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={buildingCpa || (exportableReceipts.length === 0 && nonSampleMileage.length === 0 && cpaPackage.excludedNeedsReview.length === 0)}
-              onClick={() => void handleDownloadCpaPackage()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-50"
-            >
-              {buildingCpa ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-              Download CPA Package (HTML + Images)
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadCpaPackageJson(cpaPackage)}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
-            >
-              <FileJson className="w-4 h-4" />
-              CPA JSON
-            </button>
-          </div>
-        </div>
-
-        {cpaNotice && (
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">
-            {cpaNotice}
-          </div>
-        )}
-      </div>
-
-      {/* Export Center */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 print-break-inside-avoid">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              {year} Spreadsheets &amp; Backup Exports
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Download Schedule C grouped CSVs, confirmed receipt ledgers, or full JSON backups.
-            </p>
-          </div>
-          <div className="text-xs text-slate-500 font-mono tabular-nums">
-            {exportableReceipts.length} confirmed receipts · {nonSampleMileage.length} trips
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mt-5 no-print">
-          <button
-            type="button"
-            onClick={() => exportDetailedReceiptsCsv(receipts, year, effectiveTaxRate)}
-            disabled={exportableReceipts.length === 0}
-            className="flex flex-col items-start p-4 text-left bg-emerald-50/50 hover:bg-emerald-50 border border-emerald-200/80 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
-          >
-            <div className="flex items-center justify-between w-full mb-2">
-              <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
-                <FileSpreadsheet className="w-4 h-4" />
+          {/* Fix #16: Send to My CPA Package */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 no-print">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                  <FolderArchive className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Send to My Accountant · {periodLabel} Package
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Generates a single shareable file with {countryCfg.formShortName} totals by line, {cpaPackage.openQuestions.length} open questions, {countryCfg.contractorFormName} tracker, distance log, and all embedded receipt images.
+                  </p>
+                </div>
               </div>
-              <Download className="w-4 h-4 text-emerald-600" />
-            </div>
-            <div className="text-sm font-semibold text-slate-900">Confirmed Receipt Ledger</div>
-            <div className="text-xs text-slate-600 mt-1">
-              Line-by-line CSV with purpose, tip, FX rate, and cloud photo URL
-            </div>
-          </button>
 
-          <button
-            type="button"
-            onClick={() =>
-              exportCategorySummaryCsv(receipts, mileageLogs, effectiveTaxRate, year)
-            }
-            disabled={exportableReceipts.length === 0 && nonSampleMileage.length === 0}
-            className="flex flex-col items-start p-4 text-left bg-blue-50/50 hover:bg-blue-50 border border-blue-200/80 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
-          >
-            <div className="flex items-center justify-between w-full mb-2">
-              <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
-                <FileSpreadsheet className="w-4 h-4" />
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={
+                    buildingCpa ||
+                    (exportableReceipts.length === 0 &&
+                      nonSampleMileage.length === 0 &&
+                      cpaPackage.excludedNeedsReview.length === 0)
+                  }
+                  onClick={() => void handleDownloadCpaPackage()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {buildingCpa ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                  Download Accountant Package (HTML + Images)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadCpaPackageJson(cpaPackage)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                >
+                  <FileJson className="w-4 h-4" />
+                  CPA JSON
+                </button>
               </div>
-              <Download className="w-4 h-4 text-blue-600" />
             </div>
-            <div className="text-sm font-semibold text-slate-900">Schedule C Line Summary</div>
-            <div className="text-xs text-slate-600 mt-1">
-              One line per category across Lines 8–30 &amp; Part V / 27b
-            </div>
-          </button>
 
-          <button
-            type="button"
-            onClick={() =>
-              exportMonthlySummaryCsv(receipts, mileageLogs, effectiveTaxRate, year)
-            }
-            disabled={exportableReceipts.length === 0 && nonSampleMileage.length === 0}
-            className="flex flex-col items-start p-4 text-left bg-indigo-50/50 hover:bg-indigo-50 border border-indigo-200/80 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
-          >
-            <div className="flex items-center justify-between w-full mb-2">
-              <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center">
-                <FileSpreadsheet className="w-4 h-4" />
+            {cpaNotice && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900">
+                {cpaNotice}
               </div>
-              <Download className="w-4 h-4 text-indigo-600" />
-            </div>
-            <div className="text-sm font-semibold text-slate-900">Monthly Summary CSV</div>
-            <div className="text-xs text-slate-600 mt-1">
-              12-month gross vs. confirmed deductible rollup
-            </div>
-          </button>
-
-          <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={() => window.print()}
-              disabled={exportableReceipts.length === 0 && nonSampleMileage.length === 0}
-              className="flex-1 flex items-center justify-between px-4 py-2.5 text-left bg-emerald-600 text-white hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
-            >
-              <span className="text-xs font-medium whitespace-nowrap">Print / Save PDF Summary</span>
-              <Printer className="w-4 h-4 shrink-0" />
-            </button>
-            <button
-              type="button"
-              onClick={() => exportJsonBackup(receipts, mileageLogs, profile, year)}
-              disabled={exportableReceipts.length === 0 && nonSampleMileage.length === 0}
-              className="flex-1 flex items-center justify-between px-4 py-2.5 text-left bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
-            >
-              <span className="text-xs font-medium whitespace-nowrap">Export JSON Backup</span>
-              <FileJson className="w-4 h-4 shrink-0 text-slate-500" />
-            </button>
+            )}
           </div>
-        </div>
-      </div>
 
+          {/* Export Center */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 print-break-inside-avoid">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  {periodLabel} Spreadsheets &amp; Backup Exports
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Download {countryCfg.formShortName} grouped CSVs, confirmed receipt ledgers, or JSON backups.
+                </p>
+              </div>
+              <div className="text-xs text-slate-500 font-mono tabular-nums">
+                {exportableReceipts.length} confirmed receipts · {nonSampleMileage.length} trips
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mt-5 no-print">
+              <button
+                type="button"
+                onClick={() =>
+                  exportDetailedReceiptsCsv(receipts, year, effectiveTaxRate, {
+                    month: activeMonth,
+                    country,
+                  })
+                }
+                disabled={exportableReceipts.length === 0}
+                className="flex flex-col items-start p-4 text-left bg-emerald-50/50 hover:bg-emerald-50 border border-emerald-200/80 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <div className="flex items-center justify-between w-full mb-2">
+                  <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                    <FileSpreadsheet className="w-4 h-4" />
+                  </div>
+                  <Download className="w-4 h-4 text-emerald-600" />
+                </div>
+                <div className="text-sm font-semibold text-slate-900">Confirmed Receipt Ledger</div>
+                <div className="text-xs text-slate-600 mt-1">
+                  Line-by-line CSV for {periodLabel} with purpose, tip, FX rate, and photo URL
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  exportCategorySummaryCsv(receipts, mileageLogs, effectiveTaxRate, year, {
+                    month: activeMonth,
+                    country,
+                  })
+                }
+                disabled={exportableReceipts.length === 0 && nonSampleMileage.length === 0}
+                className="flex flex-col items-start p-4 text-left bg-blue-50/50 hover:bg-blue-50 border border-blue-200/80 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <div className="flex items-center justify-between w-full mb-2">
+                  <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
+                    <FileSpreadsheet className="w-4 h-4" />
+                  </div>
+                  <Download className="w-4 h-4 text-blue-600" />
+                </div>
+                <div className="text-sm font-semibold text-slate-900">{countryCfg.formShortName} Line Summary</div>
+                <div className="text-xs text-slate-600 mt-1">
+                  One line per category for {periodLabel}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  exportMonthlySummaryCsv(
+                    fullYearVehicleView.receipts,
+                    fullYearVehicleView.countedMileageLogs,
+                    effectiveTaxRate,
+                    year,
+                    { month: activeMonth }
+                  )
+                }
+                disabled={exportableReceipts.length === 0 && nonSampleMileage.length === 0}
+                className="flex flex-col items-start p-4 text-left bg-indigo-50/50 hover:bg-indigo-50 border border-indigo-200/80 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <div className="flex items-center justify-between w-full mb-2">
+                  <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                    <FileSpreadsheet className="w-4 h-4" />
+                  </div>
+                  <Download className="w-4 h-4 text-indigo-600" />
+                </div>
+                <div className="text-sm font-semibold text-slate-900">
+                  {activeMonth ? 'Single Month Summary CSV' : 'Monthly Summary CSV'}
+                </div>
+                <div className="text-xs text-slate-600 mt-1">
+                  {activeMonth ? `${periodLabel} gross vs. deductible rollup` : '12-month gross vs. confirmed deductible rollup'}
+                </div>
+              </button>
+
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  disabled={exportableReceipts.length === 0 && nonSampleMileage.length === 0}
+                  className="flex-1 flex items-center justify-between px-4 py-2.5 text-left bg-emerald-600 text-white hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <span className="text-xs font-medium whitespace-nowrap">Print / Save PDF Summary</span>
+                  <Printer className="w-4 h-4 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportJsonBackup(receipts, scopedRawMileage, profile, year, {
+                      month: activeMonth,
+                    })
+                  }
+                  disabled={exportableReceipts.length === 0 && nonSampleMileage.length === 0}
+                  className="flex-1 flex items-center justify-between px-4 py-2.5 text-left bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <span className="text-xs font-medium whitespace-nowrap">Export JSON Backup ({periodLabel})</span>
+                  <FileJson className="w-4 h-4 shrink-0 text-slate-500" />
+                </button>
+              </div>
+            </div>
+          </div>
         </>
       )}
 
-      {/* Fix #13: 1099-NEC Contractor Tracker ($2,000+ Threshold) */}
+      {/* Fix #13: Contractor Tracker */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print-break-inside-avoid">
         <div className="px-5 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <Users className="w-4 h-4 text-emerald-700" />
             <div>
               <h3 className="text-base font-semibold text-slate-900">
-                1099-NEC Contractor Payee Tracker (Line 11 · $2,000+ Threshold)
+                Contractor Payee Tracker ({countryCfg.contractorFormName}
+                {contractorThresholdFormatted ? ` · ${contractorThresholdFormatted}+ Threshold` : ''})
               </h3>
               <p className="text-xs text-slate-500">
-                Flags independent contractors paid $2,000 or more in {year} for W-9 and 1099-NEC filing.
+                {contractorThresholdFormatted
+                  ? `Flags independent contractors paid ${contractorThresholdFormatted} or more in ${periodLabel}.`
+                  : `Tracks contractor payments logged in ${periodLabel}.`}
               </p>
             </div>
           </div>
@@ -417,7 +530,7 @@ export function TaxSummaryAndExportView({
 
         {contractorSummaries.length === 0 ? (
           <div className="p-6 text-xs text-slate-500">
-            No Contract Labor (Line 11) payments logged for {year}.
+            No Contract Labor payments logged for {periodLabel}.
           </div>
         ) : (
           <>
@@ -437,7 +550,11 @@ export function TaxSummaryAndExportView({
                         c.requires1099Nec ? 'font-semibold text-amber-800' : 'text-slate-500'
                       }
                     >
-                      {c.requires1099Nec ? '1099-NEC Required (>= $2,000)' : 'Below $2,000'}
+                      {contractorThresholdFormatted
+                        ? c.requires1099Nec
+                          ? `${countryCfg.contractorFormName} Flag (>= ${contractorThresholdFormatted})`
+                          : `Below ${contractorThresholdFormatted}`
+                        : 'Recorded'}
                     </span>
                   </div>
                 </div>
@@ -452,7 +569,7 @@ export function TaxSummaryAndExportView({
                     <th className="py-2.5 px-4 text-right">Verified</th>
                     <th className="py-2.5 px-4 text-right">Needs Review</th>
                     <th className="py-2.5 px-4 text-right">Total Paid</th>
-                    <th className="py-2.5 px-6 text-right">1099-NEC Status</th>
+                    <th className="py-2.5 px-6 text-right">{countryCfg.contractorFormName} Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -472,10 +589,14 @@ export function TaxSummaryAndExportView({
                         {formatCurrency(c.totalPaid, activeCurrency)}
                       </td>
                       <td className="py-2.5 px-6 text-right text-xs font-semibold">
-                        {c.requires1099Nec ? (
-                          <span className="text-amber-800">Flagged (&gt;= $2,000)</span>
+                        {contractorThresholdFormatted ? (
+                          c.requires1099Nec ? (
+                            <span className="text-amber-800">Flagged (&gt;= {contractorThresholdFormatted})</span>
+                          ) : (
+                            <span className="text-slate-500 font-normal">Under threshold</span>
+                          )
                         ) : (
-                          <span className="text-slate-500 font-normal">Under threshold</span>
+                          <span className="text-slate-500 font-normal">Recorded</span>
                         )}
                       </td>
                     </tr>
@@ -488,10 +609,13 @@ export function TaxSummaryAndExportView({
       </div>
 
       {/* Category Deduction Summary (Mobile Cards + Desktop Table) */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print-break-inside-avoid">
+      <div
+        ref={categoryTableRef}
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden print-break-inside-avoid"
+      >
         <div className="px-5 sm:px-6 py-4 border-b border-slate-200">
           <h3 className="text-base font-semibold text-slate-900">
-            {year} Schedule C Summary (Confirmed Only · One Line per Category)
+            {periodLabel} {countryCfg.formShortName} Summary (Confirmed Only · One Line per Category)
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             {profile?.businessName ? `${profile.businessName} · ` : ''}
@@ -529,7 +653,7 @@ export function TaxSummaryAndExportView({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
                 <th className="py-2.5 px-6">Category</th>
-                <th className="py-2.5 px-4">Schedule C Line</th>
+                <th className="py-2.5 px-4">{countryCfg.formShortName} Line</th>
                 <th className="py-2.5 px-4 text-right">Entries</th>
                 <th className="py-2.5 px-4 text-right">Confirmed Gross</th>
                 <th className="py-2.5 px-4 text-right">Deductible</th>
@@ -558,7 +682,7 @@ export function TaxSummaryAndExportView({
             </tbody>
             <tfoot>
               <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold text-sm">
-                <td className="py-3 px-6 text-slate-900">Confirmed Annual Total ({year})</td>
+                <td className="py-3 px-6 text-slate-900">Confirmed Total ({periodLabel})</td>
                 <td className="py-3 px-4 text-xs text-slate-500">
                   Sales tax: {formatCurrency(totalSalesTax, activeCurrency)}
                 </td>
@@ -653,7 +777,7 @@ export function TaxSummaryAndExportView({
             <div>
               <h3 className="text-base font-semibold text-slate-900">Tax Report Preferences</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Synced to your cloud profile for currency conversions and estimated savings.
+                Synced to your cloud profile for country tax rules, currency conversions, and estimated savings.
               </p>
             </div>
             {savedNotice && (

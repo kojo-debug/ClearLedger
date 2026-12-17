@@ -3,6 +3,11 @@ import { Car, Loader2, Plus, Trash2 } from 'lucide-react';
 import { formatCurrency } from '../lib/exportReports';
 import { KEPTHAT_DISCLAIMER } from '../lib/cpaPackage';
 import {
+  formatMileageRate,
+  getCountryTaxConfig,
+  type TaxCountryCode,
+} from '../lib/countryTaxRules';
+import {
   getIrsMileageRateCents,
   type MileageLogEntry,
   type MileageLogFormValues,
@@ -11,6 +16,7 @@ import {
 
 interface MileageLogViewProps {
   year: number;
+  country?: TaxCountryCode;
   currency: string;
   vehicleDeductionMethod: VehicleDeductionMethod;
   defaultBusinessUsePercent: number;
@@ -22,6 +28,7 @@ interface MileageLogViewProps {
 
 export function MileageLogView({
   year,
+  country,
   currency,
   vehicleDeductionMethod,
   defaultBusinessUsePercent,
@@ -30,6 +37,9 @@ export function MileageLogView({
   onAddMileageLog,
   onDeleteMileageLog,
 }: MileageLogViewProps) {
+  const countryCfg = getCountryTaxConfig(country);
+  const unit = countryCfg.distanceUnit;
+  const unitLabel = unit === 'km' ? 'Kilometers' : 'Miles';
   const todayIso = `${year}-${new Date().toISOString().slice(5, 10)}`;
   const [date, setDate] = useState(todayIso);
   const [origin, setOrigin] = useState('Home Office');
@@ -42,7 +52,7 @@ export function MileageLogView({
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const previewRateCents = getIrsMileageRateCents(date);
+  const previewRateCents = getIrsMileageRateCents(date, country);
   const previewDeduction =
     Math.round(
       (Number(miles) || 0) *
@@ -58,7 +68,7 @@ export function MileageLogView({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!destination.trim() || !purpose.trim() || (Number(miles) || 0) <= 0) {
-      setErrorMsg('Enter destination, business purpose, and positive miles driven.');
+      setErrorMsg(`Enter destination, business purpose, and positive ${unitLabel.toLowerCase()} driven.`);
       return;
     }
     setIsSaving(true);
@@ -93,12 +103,9 @@ export function MileageLogView({
             </div>
             <div>
               <h1 className="text-lg font-semibold text-slate-900">
-                Schedule C Line 9 · Vehicle &amp; 2026 Mileage Log
+                {countryCfg.formShortName} · Vehicle &amp; {year} Distance Log ({countryCfg.name})
               </h1>
-              <p className="text-xs text-slate-500 mt-0.5">
-                2026 IRS standard mileage rates: <strong>72.5¢/mi</strong> (Jan 1 – Jun 30) and{' '}
-                <strong>76.0¢/mi</strong> (Jul 1 – Dec 31).
-              </p>
+              <p className="text-xs text-slate-500 mt-0.5">{countryCfg.mileageNote}</p>
             </div>
           </div>
 
@@ -125,14 +132,16 @@ export function MileageLogView({
           <div className="text-xs text-slate-700">
             {vehicleDeductionMethod === 'unset' ? (
               <span className="font-semibold text-orange-900">
-                One-Time Question: Choose your primary Schedule C vehicle method for {year}:
+                One-Time Question: Choose your primary {countryCfg.formShortName} vehicle method for {year}:
               </span>
             ) : (
               <span>
                 Selected method:{' '}
                 <strong className="text-slate-900">
                   {vehicleDeductionMethod === 'mileage'
-                    ? 'Standard Mileage Rate'
+                    ? unit === 'km'
+                      ? 'Standard Distance Rate'
+                      : 'Standard Mileage Rate'
                     : 'Actual Vehicle Expenses (Fuel, Maintenance, Insurance)'}
                 </strong>
               </span>
@@ -153,7 +162,7 @@ export function MileageLogView({
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
               }`}
             >
-              Standard Mileage Rate
+              {unit === 'km' ? 'Standard Distance Rate' : 'Standard Mileage Rate'}
             </button>
             <button
               type="button"
@@ -180,7 +189,7 @@ export function MileageLogView({
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-slate-900">Log Business Trip</h2>
           <div className="text-xs font-mono tabular-nums text-emerald-700 font-semibold">
-            {previewRateCents.toFixed(1)}¢/mi &rarr; Est. {formatCurrency(previewDeduction, currency)}
+            {formatMileageRate(previewRateCents, country)} &rarr; Est. {formatCurrency(previewDeduction, currency)}
           </div>
         </div>
 
@@ -223,7 +232,7 @@ export function MileageLogView({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Miles</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">{unitLabel}</label>
             <input
               type="number"
               step="0.1"
@@ -277,7 +286,7 @@ export function MileageLogView({
             {year} Business Trips ({mileageLogs.length} entries · samples excluded from totals)
           </div>
           <div className="text-xs font-mono tabular-nums font-semibold text-emerald-700">
-            {totalMiles.toFixed(1)} mi &rarr; {formatCurrency(totalDeduction, currency)}
+            {totalMiles.toFixed(1)} {unit} &rarr; {formatCurrency(totalDeduction, currency)}
           </div>
         </div>
 
@@ -297,7 +306,7 @@ export function MileageLogView({
                         {m.origin} &rarr; {m.destination}
                       </div>
                       <div className="text-xs text-slate-500 font-mono tabular-nums">
-                        {m.date} · {m.miles.toFixed(1)} mi @ {m.rateCentsPerMile.toFixed(1)}¢
+                        {m.date} · {m.miles.toFixed(1)} {unit} @ {formatMileageRate(m.rateCentsPerMile, country)}
                         {m.isSample ? ' · Sample' : ''}
                       </div>
                     </div>
@@ -328,9 +337,9 @@ export function MileageLogView({
                     <th className="py-2.5 px-4 text-left">Date</th>
                     <th className="py-2.5 px-4 text-left">Route</th>
                     <th className="py-2.5 px-4 text-left">Purpose</th>
-                    <th className="py-2.5 px-4 text-right">Miles</th>
+                    <th className="py-2.5 px-4 text-right">{unitLabel}</th>
                     <th className="py-2.5 px-4 text-right">Bus. %</th>
-                    <th className="py-2.5 px-4 text-right">IRS Rate</th>
+                    <th className="py-2.5 px-4 text-right">Rate</th>
                     <th className="py-2.5 px-4 text-right">Deduction</th>
                     <th className="py-2.5 px-4 text-right">Action</th>
                   </tr>
@@ -355,7 +364,7 @@ export function MileageLogView({
                         {m.businessUsePercent}%
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums">
-                        {m.rateCentsPerMile.toFixed(1)}¢
+                        {formatMileageRate(m.rateCentsPerMile, country)}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-emerald-700">
                         {formatCurrency(m.deductibleAmount, currency)}

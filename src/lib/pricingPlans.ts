@@ -31,7 +31,7 @@ export const KEPTHAT_PLANS: KepThatPlan[] = [
       '12 AI OCR receipt scans / month',
       'Unlimited manual entries & Firebase Cloud Storage photo backup',
       'Mobile Quick Capture & Needs Review inbox workflow',
-      'CSV receipt export, 2026 mileage log & offline PWA support',
+      'Monthly & yearly Schedule C reports, CSV exports, mileage log & offline PWA support',
     ],
   },
   {
@@ -64,7 +64,7 @@ export const KEPTHAT_PLANS: KepThatPlan[] = [
     estimatedAiAndCloudCostPerMonth: 1.15,
     features: [
       '1,000 AI OCR receipt scans / month with full cloud photo storage',
-      'Complete Schedule C summary CSV, monthly rollups & JSON archive',
+      'Full-year & monthly JSON cloud archive alongside Schedule C CSV exports',
       'Shareable CPA review bundle with open questions & embedded images',
       'Live ECB foreign currency conversion & 2026 split-rate mileage logs',
     ],

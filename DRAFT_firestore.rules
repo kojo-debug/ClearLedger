@@ -56,6 +56,10 @@ service cloud.firestore {
       return t in ['operating', 'parking_tolls'];
     }
 
+    function isValidCountryCode(code) {
+      return code in ['US', 'CA', 'GB', 'AU', 'DE', 'GH', 'NG', 'OTHER'];
+    }
+
     // "YYYY-MM" for the request time (UTC), matching the server's usage month.
     function currentUsageMonth() {
       return string(request.time.year()) + '-' +
@@ -80,7 +84,7 @@ service cloud.firestore {
         'defaultTaxRate', 'currency', 'seededSample', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'uid', 'email', 'displayName', 'businessName',
+        'uid', 'email', 'displayName', 'businessName', 'country',
         'defaultTaxRate', 'currency', 'seededSample',
         'planTier', 'billingCycle', 'ocrScansThisMonth', 'ocrUsageMonth',
         'vehicleDeductionMethod', 'vehicleBusinessUsePercent', 'homeOfficeBusinessUsePercent',
@@ -93,6 +97,7 @@ service cloud.firestore {
       data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
       data.displayName is string && data.displayName.size() <= 120 &&
       data.businessName is string && data.businessName.size() <= 120 &&
+      (!('country' in data) || (data.country is string && data.country.size() >= 2 && data.country.size() <= 16 && isValidCountryCode(data.country))) &&
       data.defaultTaxRate is number && data.defaultTaxRate >= 0 && data.defaultTaxRate <= 100 &&
       data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10 &&
       data.seededSample is bool &&
@@ -233,7 +238,7 @@ service cloud.firestore {
       data.purpose is string && data.purpose.size() >= 1 && data.purpose.size() <= 240 &&
       data.miles is number && data.miles >= 0 && data.miles <= 200000 &&
       data.businessUsePercent is int && data.businessUsePercent >= 0 && data.businessUsePercent <= 100 &&
-      data.rateCentsPerMile is number && data.rateCentsPerMile >= 0 && data.rateCentsPerMile <= 500 &&
+      data.rateCentsPerMile is number && data.rateCentsPerMile >= 0 && data.rateCentsPerMile <= 100000 &&
       data.deductibleAmount is number && data.deductibleAmount >= 0 && data.deductibleAmount <= 1000000 &&
       data.isSample is bool &&
       data.createdAt is timestamp &&
@@ -266,9 +271,9 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Action: Update tax preferences, vehicle election, or sample seeding flag
+          // Action: Update tax preferences, country, vehicle election, or sample seeding flag
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'businessName', 'defaultTaxRate', 'currency', 'seededSample',
+            'displayName', 'businessName', 'country', 'defaultTaxRate', 'currency', 'seededSample',
             'vehicleDeductionMethod', 'vehicleBusinessUsePercent', 'homeOfficeBusinessUsePercent',
             'updatedAt'
           ]) ||

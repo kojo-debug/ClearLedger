@@ -28,6 +28,12 @@
           "description": "Optional business or sole proprietorship name for tax reports.",
           "maxLength": 120
         },
+        "country": {
+          "type": "string",
+          "description": "Country of tax residence code controlling deduction and mileage rules.",
+          "enum": ["US", "CA", "GB", "AU", "DE", "GH", "NG", "OTHER"],
+          "maxLength": 16
+        },
         "defaultTaxRate": {
           "type": "number",
           "description": "Estimated effective marginal tax rate percentage (0-100)."
@@ -161,6 +167,10 @@
           "type": "number",
           "description": "Gratuity or tip included on the receipt."
         },
+        "tipIncludedInTotal": {
+          "type": "boolean",
+          "description": "True when the total already includes the tip; false when added on top."
+        },
         "currency": {
           "type": "string",
           "description": "ISO 4217 currency code of the receipt.",
@@ -256,14 +266,20 @@
         },
         "equipmentTreatment": {
           "type": "string",
-          "description": "Tax treatment for equipment purchases (none, de_minimis, depreciate).",
-          "enum": ["none", "de_minimis", "depreciate"],
+          "description": "Tax treatment for equipment purchases (none, de_minimis <= $2,500, section_179, bonus, depreciate).",
+          "enum": ["none", "de_minimis", "section_179", "bonus", "depreciate"],
           "maxLength": 24
         },
         "inServiceDate": {
           "type": "string",
           "description": "Date equipment was placed in service (YYYY-MM-DD or empty).",
           "maxLength": 10
+        },
+        "vehicleCostType": {
+          "type": "string",
+          "description": "Vehicle receipt classification: operating (fuel/repairs/insurance) or parking_tolls (deductible even under standard mileage).",
+          "enum": ["operating", "parking_tolls"],
+          "maxLength": 24
         },
         "notes": {
           "type": "string",

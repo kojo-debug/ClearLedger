@@ -4,6 +4,11 @@ import {
   guessVehicleCostType,
   usesBusinessUsePercent,
 } from '../lib/taxRules';
+import {
+  getCountryMileageRateCents,
+  getCountryTaxConfig,
+  type TaxCountryCode,
+} from '../lib/countryTaxRules';
 
 export const TAX_CATEGORIES = [
   'Marketing & Advertising',
@@ -219,10 +224,8 @@ export function normalizeTaxCategory(raw?: string): TaxCategory {
   }
 }
 
-export function getIrsMileageRateCents(dateIso: string): number {
-  if (dateIso.startsWith('2025-')) return 70.0;
-  if (dateIso >= '2026-07-01') return 76.0;
-  return 72.5;
+export function getIrsMileageRateCents(dateIso: string, country?: string): number {
+  return getCountryMileageRateCents(dateIso, country);
 }
 
 export interface Receipt {
@@ -334,6 +337,7 @@ export interface UserProfile {
   email: string;
   displayName: string;
   businessName: string;
+  country?: TaxCountryCode;
   defaultTaxRate: number;
   currency: string;
   seededSample: boolean;
@@ -379,7 +383,8 @@ export const ID_PATTERN = /^[a-zA-Z0-9_\-]+$/;
 
 export function sanitizeReceiptPayload(
   ownerId: string,
-  form: ReceiptFormValues
+  form: ReceiptFormValues,
+  country?: string
 ): Omit<Receipt, 'id' | 'createdAt' | 'updatedAt'> {
   const safeDate = DATE_PATTERN.test(form.date)
     ? form.date
@@ -434,18 +439,19 @@ export function sanitizeReceiptPayload(
     Math.min(100, Math.round(Number(form.businessUsePercent ?? 100) || 0))
   );
 
-  // Equipment treatment must be legal for the item's cost: de minimis never applies above $2,500.
+  // Equipment treatment must be legal for the item's cost and selected country's threshold.
   const equipmentTreatment: EquipmentTreatment =
     category === 'Equipment & Hardware'
-      ? coerceEquipmentTreatment(form.equipmentTreatment, convertedAmount)
+      ? coerceEquipmentTreatment(form.equipmentTreatment, convertedAmount, country)
       : 'none';
 
+  const countryCfg = getCountryTaxConfig(country);
   let deductiblePercent: number;
   if (status === 'non_deductible' || category === 'Entertainment') {
-    deductiblePercent = 0;
+    deductiblePercent = countryCfg.entertainmentDeductiblePercent;
   } else if (category === 'Equipment & Hardware') {
     deductiblePercent = Math.round(
-      businessUsePercent * (equipmentFirstYearPercent(equipmentTreatment) / 100)
+      businessUsePercent * (equipmentFirstYearPercent(equipmentTreatment, country) / 100)
     );
   } else if (usesBusinessUsePercent(category)) {
     deductiblePercent = businessUsePercent;
@@ -523,7 +529,8 @@ export function sanitizeReceiptPayload(
 
 export function sanitizeMileageLogPayload(
   ownerId: string,
-  form: MileageLogFormValues
+  form: MileageLogFormValues,
+  country?: string
 ): Omit<MileageLogEntry, 'id' | 'createdAt' | 'updatedAt'> {
   const safeDate = DATE_PATTERN.test(form.date)
     ? form.date
@@ -544,7 +551,7 @@ export function sanitizeMileageLogPayload(
     0,
     Math.min(100, Math.round(Number(form.businessUsePercent ?? 100) || 0))
   );
-  const rateCentsPerMile = getIrsMileageRateCents(safeDate);
+  const rateCentsPerMile = getIrsMileageRateCents(safeDate, country);
   const deductibleAmount =
     Math.round(miles * (rateCentsPerMile / 100) * (businessUsePercent / 100) * 100) / 100;
 

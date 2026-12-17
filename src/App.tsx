@@ -51,7 +51,7 @@ import { BillingAndPlansView } from './components/BillingAndPlansView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { HomeScreen } from './mobile/HomeScreen';
 import { ReviewScreen, receiptToForm } from './mobile/ReviewScreen';
-import { ReportScreen } from './mobile/ReportScreen';
+import { ReportScreen, type ReportSubView } from './mobile/ReportScreen';
 import { MoreScreen, SettingsScreen, type MorePage, type TaxSettings } from './mobile/MoreScreen';
 import { ReceiptSheet } from './mobile/ReceiptSheet';
 import { CaptureTray } from './mobile/CaptureTray';
@@ -65,7 +65,7 @@ const MORE_TITLES: Record<MorePage, string> = {
   settings: 'Tax settings',
   mileage: 'Mileage log',
   receipts: 'All receipts',
-  details: 'Charts and 1099 tracker',
+  details: 'Charts and contractor tracker',
   billing: 'Plan',
 };
 
@@ -108,6 +108,7 @@ function KepThatApp() {
   const [receiptsLoading, setReceiptsLoading] = useState(true);
 
   const [tab, setTab] = useState<Tab>('home');
+  const [reportSubView, setReportSubView] = useState<ReportSubView>('summary');
   const [morePage, setMorePage] = useState<MorePage | null>(null);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [selectedMonth, setSelectedMonth] = useState<number | null>(null);
@@ -178,13 +179,21 @@ function KepThatApp() {
         const snap = await getDoc(userRef);
         if (cancelled) return;
         if (snap.exists()) {
-          setProfile(snap.data() as UserProfile);
+          const existing = snap.data() as UserProfile;
+          if (existing.country && existing.country !== 'US') {
+            const resetUs = { country: 'US' as const, currency: 'USD', defaultTaxRate: 25 };
+            await updateDoc(userRef, { ...resetUs, updatedAt: serverTimestamp() });
+            if (!cancelled) setProfile({ ...existing, ...resetUs });
+          } else {
+            setProfile(existing);
+          }
         } else {
           const initialProfile: UserProfile = {
             uid: user.uid,
             email: (user.email || `${user.uid}@users.noreply.github.com`).slice(0, 254),
             displayName: (user.displayName || 'Business Owner').slice(0, 120),
             businessName: '',
+            country: 'US',
             defaultTaxRate: 25,
             currency: 'USD',
             seededSample: false,
@@ -281,6 +290,7 @@ function KepThatApp() {
       profile
         ? {
             ...profile,
+            country: 'US',
             planTier: billing.planTier,
             billingCycle: billing.billingCycle,
             subscriptionStatus: billing.subscriptionStatus,
@@ -358,13 +368,17 @@ function KepThatApp() {
           console.warn('Receipt photo backup failed; kept on this device:', uploadErr);
         }
       }
-      const sanitized = sanitizeReceiptPayload(user.uid, {
-        ...form,
-        hasLocalImage: Boolean(localImageDataUrl) || form.hasLocalImage,
-        cloudImageUrl: cloudImageUrl || form.cloudImageUrl,
-        cloudImagePath: cloudImagePath || form.cloudImagePath,
-        cloudImageSynced: cloudImageSynced || Boolean(form.cloudImageSynced),
-      });
+      const sanitized = sanitizeReceiptPayload(
+        user.uid,
+        {
+          ...form,
+          hasLocalImage: Boolean(localImageDataUrl) || form.hasLocalImage,
+          cloudImageUrl: cloudImageUrl || form.cloudImageUrl,
+          cloudImagePath: cloudImagePath || form.cloudImagePath,
+          cloudImageSynced: cloudImageSynced || Boolean(form.cloudImageSynced),
+        },
+        profile?.country
+      );
       try {
         await setDoc(newDocRef, { ...sanitized, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
         setSelectedYear(sanitized.taxYear);
@@ -372,12 +386,12 @@ function KepThatApp() {
         handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/receipts/${newDocRef.id}`);
       }
     },
-    [user]
+    [user, profile?.country]
   );
 
   const handleUpdateReceipt = async (receiptId: string, form: ReceiptFormValues) => {
     if (!user) return;
-    const sanitized = sanitizeReceiptPayload(user.uid, form);
+    const sanitized = sanitizeReceiptPayload(user.uid, form, profile?.country);
     try {
       await updateDoc(doc(db, 'users', user.uid, 'receipts', receiptId), { ...sanitized, updatedAt: serverTimestamp() });
     } catch (err) {
@@ -399,7 +413,7 @@ function KepThatApp() {
         }
       : {};
     forms.forEach((form, index) => {
-      const sanitized = sanitizeReceiptPayload(user.uid, { ...form, ...photo });
+      const sanitized = sanitizeReceiptPayload(user.uid, { ...form, ...photo }, profile?.country);
       if (index === 0 && original) {
         batch.update(doc(db, 'users', user.uid, 'receipts', original.id), { ...sanitized, updatedAt: serverTimestamp() });
       } else {
@@ -447,7 +461,7 @@ function KepThatApp() {
 
   const quickVerify = async (r: Receipt) => {
     const stored = allReceipts.find((x) => x.id === r.id) ?? r;
-    if (canConfirm(stored)) {
+    if (canConfirm(stored, profile?.country)) {
       await handleUpdateReceipt(stored.id, { ...receiptToForm(stored), status: 'verified' });
     } else {
       openReceipt(stored);
@@ -459,6 +473,7 @@ function KepThatApp() {
     if (!user) return;
     const updates = {
       businessName: s.businessName.trim().slice(0, 120),
+      country: 'US' as const,
       defaultTaxRate: s.defaultTaxRate,
       currency: s.currency,
       homeOfficeBusinessUsePercent: s.homeOfficeBusinessUsePercent,
@@ -473,10 +488,15 @@ function KepThatApp() {
     }
   };
 
-  const handleUpdateProfileBasics = async (updates: { businessName: string; defaultTaxRate: number; currency: string }) => {
+  const handleUpdateProfileBasics = async (updates: {
+    businessName: string;
+    defaultTaxRate: number;
+    currency: string;
+  }) => {
     if (!profile) return;
     await handleSaveSettings({
       ...updates,
+      country: 'US',
       homeOfficeBusinessUsePercent: profile.homeOfficeBusinessUsePercent ?? 25,
       vehicleDeductionMethod: profile.vehicleDeductionMethod || 'unset',
       vehicleBusinessUsePercent: profile.vehicleBusinessUsePercent ?? 100,
@@ -496,7 +516,11 @@ function KepThatApp() {
   const handleAddMileageLog = async (form: MileageLogFormValues) => {
     if (!user) return;
     const ref = doc(collection(db, 'users', user.uid, 'mileageLogs'));
-    await setDoc(ref, { ...sanitizeMileageLogPayload(user.uid, form), createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    await setDoc(ref, {
+      ...sanitizeMileageLogPayload(user.uid, form, profile?.country),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   };
 
   const handleDeleteMileageLog = async (logId: string) => {
@@ -511,14 +535,14 @@ function KepThatApp() {
       const batch = writeBatch(db);
       for (const sample of buildSampleReceipts(selectedYear)) {
         batch.set(doc(collection(db, 'users', user.uid, 'receipts')), {
-          ...sanitizeReceiptPayload(user.uid, { ...sample, isSample: true }),
+          ...sanitizeReceiptPayload(user.uid, { ...sample, isSample: true }, profile?.country),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
       for (const mile of buildSampleMileageLogs(selectedYear)) {
         batch.set(doc(collection(db, 'users', user.uid, 'mileageLogs')), {
-          ...sanitizeMileageLogPayload(user.uid, { ...mile, isSample: true }),
+          ...sanitizeMileageLogPayload(user.uid, { ...mile, isSample: true }, profile?.country),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -637,10 +661,11 @@ function KepThatApp() {
   }
 
   const sheetReceipt = sheet.mode === 'edit' ? sheet.receipt : null;
+  const wideScreen = Boolean(morePage) || tab === 'report';
 
   return (
     <div className="min-h-dvh bg-paper text-ink">
-      <div className="max-w-xl mx-auto px-4 sm:px-6 pb-[calc(96px+env(safe-area-inset-bottom))]">
+      <div className={`${wideScreen ? 'max-w-xl md:max-w-3xl' : 'max-w-xl'} mx-auto px-4 sm:px-6 pb-[calc(96px+env(safe-area-inset-bottom))] transition-[max-width] duration-200`}>
         {morePage ? (
           <>
             <header className="safe-top sticky top-0 z-20 bg-paper/95 backdrop-blur -mx-4 px-2 sm:-mx-6 sm:px-4 h-14 flex items-center gap-1">
@@ -654,6 +679,7 @@ function KepThatApp() {
               {morePage === 'receipts' && (
                 <ReceiptsLedgerView
                   year={selectedYear}
+                  country={profile?.country}
                   currency={homeCurrency}
                   receipts={vehicleView.receipts}
                   selectedMonth={selectedMonth}
@@ -667,6 +693,7 @@ function KepThatApp() {
                 <MileageLogView
                   year={selectedYear}
                   currency={homeCurrency}
+                  country={profile?.country}
                   vehicleDeductionMethod={profile?.vehicleDeductionMethod || 'unset'}
                   defaultBusinessUsePercent={profile?.vehicleBusinessUsePercent ?? 100}
                   mileageLogs={yearMileageLogs}
@@ -735,6 +762,10 @@ function KepThatApp() {
                   setTab('more');
                   setMorePage('receipts');
                 }}
+                onOpenAnalysis={() => {
+                  setReportSubView('analysis');
+                  goTab('report');
+                }}
                 onScan={startScan}
                 onSeedSamples={() => void handleSeedSampleReceipts()}
                 onClearSamples={() => void handleClearSampleData()}
@@ -744,7 +775,7 @@ function KepThatApp() {
               <ReviewScreen
                 receipts={yearReceipts}
                 allReceipts={allReceipts}
-                profile={profile}
+                profile={effectiveProfile}
                 homeCurrency={homeCurrency}
                 onConfirm={(r, form) => handleUpdateReceipt(r.id, form)}
                 onEdit={openReceipt}
@@ -754,10 +785,17 @@ function KepThatApp() {
             {tab === 'report' && (
               <ReportScreen
                 year={selectedYear}
+                years={availableYears}
+                onChangeYear={(y) => {
+                  setSelectedYear(y);
+                  setSelectedMonth(null);
+                }}
                 receipts={yearReceipts}
                 mileageLogs={yearMileageLogs}
                 profile={effectiveProfile}
                 planTier={billing.planTier}
+                initialSubView={reportSubView}
+                onSubViewChange={setReportSubView}
                 onOpenReview={() => goTab('check')}
                 onOpenPlans={() => {
                   setTab('more');
@@ -766,6 +804,14 @@ function KepThatApp() {
                 onOpenDetails={() => {
                   setTab('more');
                   setMorePage('details');
+                }}
+                onOpenMileage={() => {
+                  setTab('more');
+                  setMorePage('mileage');
+                }}
+                onOpenSettings={() => {
+                  setTab('more');
+                  setMorePage('settings');
                 }}
               />
             )}

@@ -62,9 +62,9 @@ export function CategoryDonutChart({
         <button
           type="button"
           onClick={onViewAll}
-          className="text-xs font-medium text-slate-700 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+          className="text-xs font-medium text-emerald-700 hover:text-emerald-900 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          Schedule C
+          View lines ↓
         </button>
       </div>
 

@@ -11,6 +11,7 @@ import {
   defaultEquipmentTreatment,
   guessVehicleCostType,
 } from './taxRules';
+import { getCountryDefaultDeductiblePercent } from './countryTaxRules';
 
 /** Shrinks photos to 1600px JPEG before upload and OCR; PDFs pass through. */
 export async function compressReceiptImage(file: File): Promise<{ base64: string; mimeType: string }> {
@@ -172,10 +173,12 @@ export async function formFromScan(
     category,
     deductiblePercent:
       category === 'Entertainment'
-        ? 0
-        : Number.isFinite(Number(scan.deductiblePercent))
-          ? Number(scan.deductiblePercent)
-          : CATEGORY_META[category].defaultDeductiblePercent,
+        ? getCountryDefaultDeductiblePercent('Entertainment', profile?.country)
+        : category === 'Business Meals'
+          ? getCountryDefaultDeductiblePercent('Business Meals', profile?.country)
+          : Number.isFinite(Number(scan.deductiblePercent))
+            ? Number(scan.deductiblePercent)
+            : CATEGORY_META[category].defaultDeductiblePercent,
     businessUsePercent: defaultBusinessUsePercent(category, profile),
     status: category === 'Entertainment' ? 'non_deductible' : 'needs_review',
     paymentMethod: scan.paymentMethod || '',
@@ -183,7 +186,10 @@ export async function formFromScan(
     businessPurpose: scan.businessPurpose || '',
     mealAttendees: scan.mealAttendees || '',
     contractorName: scan.contractorName || (category === 'Contract Labor (1099)' ? vendor : ''),
-    equipmentTreatment: category === 'Equipment & Hardware' ? defaultEquipmentTreatment(convertedAmount) : 'none',
+    equipmentTreatment:
+      category === 'Equipment & Hardware'
+        ? defaultEquipmentTreatment(convertedAmount, profile?.country)
+        : 'none',
     inServiceDate: category === 'Equipment & Hardware' ? date : '',
     vehicleCostType:
       category === 'Vehicle & Mileage'

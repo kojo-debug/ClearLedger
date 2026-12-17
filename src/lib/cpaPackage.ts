@@ -1,13 +1,24 @@
 import { resolveReceiptImageDataUrl } from './cloudImageStore';
 import {
   computeCategorySummaries,
+  filterMileageByPeriod,
+  filterReceiptsByPeriod,
   formatCurrency,
+  formatExportPeriodLabel,
+  formatExportPeriodSlug,
   getExportableVerifiedReceipts,
   getNonSampleMileageLogs,
   getNonSampleReceipts,
   getReceiptHomeGross,
+  isValidExportMonth,
   triggerFileDownload,
 } from './exportReports';
+import {
+  formatMileageRate,
+  getCountryTaxConfig,
+  normalizeCountryCode,
+  type TaxCountryCode,
+} from './countryTaxRules';
 import {
   normalizeTaxCategory,
   type CategorySummary,
@@ -17,8 +28,8 @@ import {
 } from '../types/receipt';
 import {
   applyVehicleMethod,
-  DE_MINIMIS_LIMIT,
-  EQUIPMENT_TREATMENT_LABELS,
+  getEquipmentThreshold,
+  getEquipmentTreatmentLabel,
 } from './taxRules';
 
 export interface ContractorSummary {
@@ -45,6 +56,15 @@ export interface CpaOpenQuestion {
 export interface CpaPackageData {
   generatedAt: string;
   taxYear: number;
+  month: number | null;
+  periodLabel: string;
+  periodSlug: string;
+  country: TaxCountryCode;
+  taxFormName: string;
+  taxFormShortName: string;
+  distanceUnit: 'mi' | 'km';
+  contractorFormName: string;
+  contractorThreshold: number;
   businessName: string;
   ownerEmail: string;
   homeCurrency: string;
@@ -66,7 +86,7 @@ export interface CpaPackageData {
 }
 
 export const KEPTHAT_DISCLAIMER =
-  'Disclaimer: KepThat estimates potential tax deductions and savings for recordkeeping and CPA preparation only. It is not tax, legal, or accounting advice—confirm final treatment and Schedule C filings with a qualified CPA.';
+  'Disclaimer: KepThat estimates potential tax deductions and savings for recordkeeping and accountant preparation only. It is not tax, legal, or accounting advice—confirm final treatment and filings with a qualified accountant or CPA.';
 
 function normalizeName(input: string): string {
   return input
@@ -139,9 +159,9 @@ export function findPotentialDuplicates(
 }
 
 /**
- * Fix #13: Track Contract Labor (Line 11) payees and flag anyone paid $2,000+ (new 1099-NEC threshold).
+ * Fix #13: Track Contract Labor payees and flag anyone paid at or above the country's reporting threshold.
  */
-export function computeContractorSummaries(receipts: Receipt[]): ContractorSummary[] {
+export function computeContractorSummaries(receipts: Receipt[], threshold = 2000): ContractorSummary[] {
   const map = new Map<string, ContractorSummary>();
 
   for (const r of receipts) {
@@ -169,7 +189,7 @@ export function computeContractorSummaries(receipts: Receipt[]): ContractorSumma
     }
     existing.totalPaid =
       Math.round((existing.verifiedTotal + existing.pendingReviewTotal) * 100) / 100;
-    existing.requires1099Nec = existing.totalPaid >= 2000;
+    existing.requires1099Nec = threshold > 0 && existing.totalPaid >= threshold;
     map.set(key, existing);
   }
 
@@ -187,15 +207,27 @@ export function buildCpaPackageData(params: {
   mileageLogs: MileageLogEntry[];
   profile: UserProfile | null;
   year: number;
+  month?: number | null;
 }): CpaPackageData {
   const { profile, year } = params;
-  // Apply the vehicle election once so line 9 never adds fuel receipts and mileage together.
-  const vehicleView = applyVehicleMethod(params.receipts, params.mileageLogs, profile?.vehicleDeductionMethod);
+  const activeMonth = isValidExportMonth(params.month) ? params.month : null;
+  const periodLabel = formatExportPeriodLabel(year, activeMonth);
+  const periodSlug = formatExportPeriodSlug(year, activeMonth);
+
+  const country = normalizeCountryCode(profile?.country);
+  const countryCfg = getCountryTaxConfig(country);
+  const equipmentThreshold = getEquipmentThreshold(country);
+
+  const scopedReceipts = filterReceiptsByPeriod(params.receipts, activeMonth);
+  const scopedMileage = filterMileageByPeriod(params.mileageLogs, activeMonth);
+
+  // Apply the vehicle election once so vehicle lines never add fuel receipts and mileage together.
+  const vehicleView = applyVehicleMethod(scopedReceipts, scopedMileage, profile?.vehicleDeductionMethod);
   const receipts: Receipt[] = vehicleView.receipts;
-  const mileageLogs = params.mileageLogs;
+  const mileageLogs = scopedMileage;
   const countedMileageIds = new Set(vehicleView.countedMileageLogs.map((m) => m.id));
-  const taxRatePercent = profile?.defaultTaxRate ?? 25;
-  const homeCurrency = profile?.currency || 'USD';
+  const taxRatePercent = profile?.defaultTaxRate ?? countryCfg.defaultTaxRate;
+  const homeCurrency = profile?.currency || countryCfg.defaultCurrency;
 
   const nonSampleReceipts = getNonSampleReceipts(receipts);
   const confirmedReceipts = getExportableVerifiedReceipts(receipts);
@@ -214,16 +246,17 @@ export function buildCpaPackageData(params: {
     mileageLogs: countedMileage,
     excludeUnconfirmed: true,
     excludeSamples: true,
+    country,
   }).filter((line) => line.receiptCount > 0);
 
-  const contractorSummaries = computeContractorSummaries(nonSampleReceipts);
+  const contractorSummaries = computeContractorSummaries(nonSampleReceipts, countryCfg.contractorThreshold);
   const openQuestions: CpaOpenQuestion[] = [];
 
   for (const r of excludedNeedsReview) {
     openQuestions.push({
       severity: 'high',
       topic: 'Unconfirmed Receipt (Needs Review)',
-      detail: `${r.date} · ${r.vendor} (${formatCurrency(getReceiptHomeGross(r), homeCurrency)}) — not confirmed yet, excluded from Schedule C totals.`,
+      detail: `${r.date} · ${r.vendor} (${formatCurrency(getReceiptHomeGross(r), homeCurrency)}) — not confirmed yet, excluded from ${countryCfg.formShortName} totals.`,
       receiptId: r.id,
     });
   }
@@ -236,22 +269,25 @@ export function buildCpaPackageData(params: {
       if (treatment === 'none') {
         openQuestions.push({
           severity: 'high',
-          topic: `Equipment over ${formatCurrency(DE_MINIMIS_LIMIT, 'USD')} needs a treatment`,
-          detail: `${r.date} · ${r.vendor} (${formatCurrency(gross, homeCurrency)}). Too large for the de minimis safe harbor: choose Section 179, bonus depreciation or regular MACRS depreciation (Form 4562).`,
+          topic:
+            equipmentThreshold > 0
+              ? `Equipment over ${formatCurrency(equipmentThreshold, countryCfg.defaultCurrency)} needs a treatment`
+              : 'Equipment purchase needs capitalization treatment',
+          detail: `${r.date} · ${r.vendor} (${formatCurrency(gross, homeCurrency)}). ${countryCfg.equipmentAboveThresholdNote}`,
           receiptId: r.id,
         });
       } else if (treatment === 'de_minimis') {
         openQuestions.push({
           severity: 'medium',
-          topic: 'De minimis election statement',
-          detail: `${r.date} · ${r.vendor} (${formatCurrency(gross, homeCurrency)}) expensed on line 22 under the $2,500 de minimis safe harbor. Attach the §1.263(a)-1(f) election statement to the return.`,
+          topic: country === 'US' ? 'De minimis election statement' : 'Immediate equipment write-off confirmation',
+          detail: `${r.date} · ${r.vendor} (${formatCurrency(gross, homeCurrency)}) — ${countryCfg.equipmentBelowThresholdNote}`,
           receiptId: r.id,
         });
       } else if (!r.inServiceDate) {
         openQuestions.push({
           severity: 'medium',
           topic: 'Equipment missing in-service date',
-          detail: `${r.date} · ${r.vendor} (${EQUIPMENT_TREATMENT_LABELS[treatment]}). Add the date it was placed in service for Form 4562.`,
+          detail: `${r.date} · ${r.vendor} (${getEquipmentTreatmentLabel(treatment, country)}). Add the date placed in service for depreciation.`,
           receiptId: r.id,
         });
       }
@@ -286,8 +322,8 @@ export function buildCpaPackageData(params: {
     if (c.requires1099Nec) {
       openQuestions.push({
         severity: 'high',
-        topic: '1099-NEC Payee >= $2,000',
-        detail: `${c.contractorName} paid ${formatCurrency(c.totalPaid, homeCurrency)} across ${c.receiptCount} invoice(s). Confirm W-9 on file and 1099-NEC filing.`,
+        topic: `${countryCfg.contractorFormName} Payee >= ${formatCurrency(countryCfg.contractorThreshold, countryCfg.defaultCurrency)}`,
+        detail: `${c.contractorName} paid ${formatCurrency(c.totalPaid, homeCurrency)} across ${c.receiptCount} invoice(s). Confirm tax paperwork and ${countryCfg.contractorFormName} filing.`,
       });
     }
   }
@@ -324,10 +360,10 @@ export function buildCpaPackageData(params: {
     openQuestions.push({
       severity: 'high',
       topic: 'Vehicle Deduction Method Unset',
-      detail: `Confirm Standard Mileage Rate vs. Actual Vehicle Expenses for Line 9. Totals here assume ${
+      detail: `Confirm Distance Rate (${countryCfg.distanceUnit}) vs. Actual Vehicle Expenses. Totals here assume ${
         vehicleView.method === 'mileage'
-          ? 'standard mileage (fuel and repair receipts left out; parking and tolls kept)'
-          : 'actual expenses (mileage log kept as proof of business use, not added)'
+          ? 'standard distance rate (fuel and repair receipts left out; parking and tolls kept)'
+          : 'actual expenses (trip log kept as proof of business use, not added)'
       }.`,
     });
   }
@@ -337,11 +373,11 @@ export function buildCpaPackageData(params: {
   if (droppedVehicle.length > 0) {
     openQuestions.push({
       severity: 'medium',
-      topic: 'Vehicle receipts left out under standard mileage',
+      topic: 'Vehicle receipts left out under distance rate',
       detail: `${droppedVehicle.length} fuel/repair receipt(s) totaling ${formatCurrency(
         droppedVehicle.reduce((s, r) => s + getReceiptHomeGross(r), 0),
         homeCurrency
-      )} are kept for records but not deducted, because the standard mileage rate already covers them.`,
+      )} are kept for records but not deducted, because the standard distance rate already covers them.`,
     });
   }
 
@@ -361,6 +397,15 @@ export function buildCpaPackageData(params: {
   return {
     generatedAt: new Date().toISOString(),
     taxYear: year,
+    month: activeMonth,
+    periodLabel,
+    periodSlug,
+    country,
+    taxFormName: countryCfg.formName,
+    taxFormShortName: countryCfg.formShortName,
+    distanceUnit: countryCfg.distanceUnit,
+    contractorFormName: countryCfg.contractorFormName,
+    contractorThreshold: countryCfg.contractorThreshold,
     businessName: profile?.businessName || profile?.displayName || 'Solo Business Owner',
     ownerEmail: profile?.email || '',
     homeCurrency,
@@ -391,8 +436,8 @@ function escapeHtml(text: string): string {
 }
 
 /**
- * Fix #16: Download complete self-contained CPA Review Package (.html) with
- * Schedule C line totals, open questions, 1099-NEC tracker, mileage log,
+ * Fix #16: Download complete self-contained CPA / Accountant Review Package (.html) with
+ * tax line totals, open questions, contractor tracker, mileage log,
  * and every available receipt image embedded.
  */
 export async function buildCpaPackageHtml(
@@ -400,6 +445,7 @@ export async function buildCpaPackageHtml(
 ): Promise<{ html: string; filename: string; embeddedImages: number }> {
   const imageMap = new Map<string, string>();
   const allRealReceipts = [...pkg.confirmedReceipts, ...pkg.excludedNeedsReview];
+  const countryCfg = getCountryTaxConfig(pkg.country);
 
   for (const r of allRealReceipts) {
     const dataUrl = await resolveReceiptImageDataUrl(r.id, r.cloudImageUrl);
@@ -425,7 +471,7 @@ export async function buildCpaPackageHtml(
 
   const openQuestionsHtml =
     pkg.openQuestions.length === 0
-      ? '<p class="muted">No open CPA questions flagged for this tax year.</p>'
+      ? `<p class="muted">No open accountant questions flagged for ${escapeHtml(pkg.periodLabel)}.</p>`
       : `<ul>${pkg.openQuestions
           .map(
             (q) =>
@@ -433,11 +479,16 @@ export async function buildCpaPackageHtml(
           )
           .join('')}</ul>`;
 
+  const thresholdFormatted =
+    pkg.contractorThreshold > 0
+      ? formatCurrency(pkg.contractorThreshold, countryCfg.defaultCurrency)
+      : 'None';
+
   const contractorsHtml =
     pkg.contractorSummaries.length === 0
-      ? '<p class="muted">No Contract Labor (Line 11) payments recorded.</p>'
+      ? '<p class="muted">No contractor payments recorded for this period.</p>'
       : `<table>
-          <thead><tr><th>Contractor Payee</th><th class="num">Payments</th><th class="num">Verified</th><th class="num">Pending Review</th><th class="num">Total Paid</th><th>1099-NEC Status</th></tr></thead>
+          <thead><tr><th>Contractor Payee</th><th class="num">Payments</th><th class="num">Verified</th><th class="num">Pending Review</th><th class="num">Total Paid</th><th>${escapeHtml(pkg.contractorFormName)} Status</th></tr></thead>
           <tbody>${pkg.contractorSummaries
             .map(
               (c) => `<tr>
@@ -446,26 +497,27 @@ export async function buildCpaPackageHtml(
               <td class="num">${escapeHtml(formatCurrency(c.verifiedTotal, pkg.homeCurrency))}</td>
               <td class="num">${escapeHtml(formatCurrency(c.pendingReviewTotal, pkg.homeCurrency))}</td>
               <td class="num"><strong>${escapeHtml(formatCurrency(c.totalPaid, pkg.homeCurrency))}</strong></td>
-              <td>${c.requires1099Nec ? '<strong>Flagged (&ge; $2,000 threshold)</strong>' : 'Below $2,000 threshold'}</td>
+              <td>${pkg.contractorThreshold > 0 ? (c.requires1099Nec ? `<strong>Flagged (&ge; ${escapeHtml(thresholdFormatted)})</strong>` : `Below ${escapeHtml(thresholdFormatted)}`) : 'Recorded'}</td>
             </tr>`
             )
             .join('')}</tbody>
         </table>`;
 
+  const unit = pkg.distanceUnit;
   const mileageHtml =
     pkg.mileageLogs.length === 0
-      ? '<p class="muted">No mileage log entries recorded.</p>'
+      ? '<p class="muted">No business trip entries recorded for this period.</p>'
       : `<table>
-          <thead><tr><th>Date</th><th>Route</th><th>Purpose</th><th class="num">Miles</th><th class="num">Bus. Use %</th><th class="num">IRS Rate</th><th class="num">Deduction</th></tr></thead>
+          <thead><tr><th>Date</th><th>Route</th><th>Purpose</th><th class="num">${unit === 'km' ? 'Kilometers' : 'Miles'}</th><th class="num">Bus. Use %</th><th class="num">Rate</th><th class="num">Deduction</th></tr></thead>
           <tbody>${pkg.mileageLogs
             .map(
               (m) => `<tr>
               <td>${escapeHtml(m.date)}</td>
               <td>${escapeHtml(m.origin)} &rarr; ${escapeHtml(m.destination)}</td>
               <td>${escapeHtml(m.purpose)}</td>
-              <td class="num">${m.miles.toFixed(1)}</td>
+              <td class="num">${m.miles.toFixed(1)} ${unit}</td>
               <td class="num">${m.businessUsePercent}%</td>
-              <td class="num">${m.rateCentsPerMile.toFixed(1)}&cent;/mi</td>
+              <td class="num">${escapeHtml(formatMileageRate(m.rateCentsPerMile, pkg.country))}</td>
               <td class="num"><strong>${escapeHtml(formatCurrency(m.deductibleAmount, pkg.homeCurrency))}</strong></td>
             </tr>`
             )
@@ -496,7 +548,7 @@ export async function buildCpaPackageHtml(
           ${r.contractorName ? `<div>Contractor: ${escapeHtml(r.contractorName)}</div>` : ''}
           ${r.tipAmount ? `<div>Tip: ${escapeHtml(formatCurrency(r.tipAmount, r.currency))}</div>` : ''}
           ${r.currency !== pkg.homeCurrency ? `<div>Original Currency: ${r.amount.toFixed(2)} ${escapeHtml(r.currency)} @ ${r.exchangeRate}</div>` : ''}
-          ${r.equipmentTreatment && r.equipmentTreatment !== 'none' ? `<div>Equipment Treatment: ${escapeHtml(r.equipmentTreatment)} (In-Service: ${escapeHtml(r.inServiceDate || '—')})</div>` : ''}
+          ${r.equipmentTreatment && r.equipmentTreatment !== 'none' ? `<div>Equipment Treatment: ${escapeHtml(getEquipmentTreatmentLabel(r.equipmentTreatment, pkg.country))} (In-Service: ${escapeHtml(r.inServiceDate || '—')})</div>` : ''}
         </div>
         ${
           imgSrc
@@ -513,7 +565,7 @@ export async function buildCpaPackageHtml(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>KepThat ${pkg.taxYear} CPA Review Package — ${escapeHtml(pkg.businessName)}</title>
+  <title>KepThat ${escapeHtml(pkg.periodLabel)} Accountant Review Package — ${escapeHtml(pkg.businessName)}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; max-width: 980px; margin: 32px auto; padding: 0 20px; line-height: 1.5; }
     h1, h2 { margin-top: 28px; color: #0f172a; }
@@ -542,8 +594,8 @@ export async function buildCpaPackageHtml(
 <body>
   <div class="header">
     <div>
-      <h1 style="margin:0;">KepThat ${pkg.taxYear} CPA Review Package</h1>
-      <div class="muted">${escapeHtml(pkg.businessName)} &middot; ${escapeHtml(pkg.ownerEmail)} &middot; Vehicle Method: ${escapeHtml(pkg.vehicleMethod)}</div>
+      <h1 style="margin:0;">KepThat ${escapeHtml(pkg.periodLabel)} Accountant Review Package</h1>
+      <div class="muted">${escapeHtml(pkg.businessName)} &middot; ${escapeHtml(pkg.ownerEmail)} &middot; ${escapeHtml(countryCfg.name)} (${escapeHtml(pkg.taxFormName)}) &middot; Vehicle Method: ${escapeHtml(pkg.vehicleMethod)}</div>
     </div>
     <div class="muted">Generated ${escapeHtml(pkg.generatedAt.slice(0, 10))} &middot; Currency ${escapeHtml(pkg.homeCurrency)}</div>
   </div>
@@ -551,33 +603,33 @@ export async function buildCpaPackageHtml(
   <div class="kpis">
     <div class="kpi"><div class="kpi-label">Confirmed Receipts</div><div class="kpi-val">${pkg.confirmedReceipts.length}</div></div>
     <div class="kpi"><div class="kpi-label">Excluded (Needs Review)</div><div class="kpi-val">${pkg.excludedNeedsReview.length}</div></div>
-    <div class="kpi"><div class="kpi-label">Confirmed Schedule C Deductible</div><div class="kpi-val">${escapeHtml(formatCurrency(pkg.totalConfirmedDeductible, pkg.homeCurrency))}</div></div>
+    <div class="kpi"><div class="kpi-label">Confirmed ${escapeHtml(pkg.taxFormShortName)} Deductible</div><div class="kpi-val">${escapeHtml(formatCurrency(pkg.totalConfirmedDeductible, pkg.homeCurrency))}</div></div>
     <div class="kpi"><div class="kpi-label">Est. Tax Savings (@ ${pkg.taxRatePercent}%)</div><div class="kpi-val">${escapeHtml(formatCurrency(pkg.estimatedTaxSavings, pkg.homeCurrency))}</div></div>
   </div>
 
-  <h2>1. Schedule C Summary (Confirmed Only &middot; One Line per Category)</h2>
+  <h2>1. ${escapeHtml(pkg.taxFormShortName)} Summary (Confirmed Only &middot; One Line per Category)</h2>
   <table>
-    <thead><tr><th>Schedule C Line</th><th>Category</th><th class="num">Entries</th><th class="num">Gross</th><th class="num">Deductible</th></tr></thead>
+    <thead><tr><th>${escapeHtml(pkg.taxFormShortName)} Line</th><th>Category</th><th class="num">Entries</th><th class="num">Gross</th><th class="num">Deductible</th></tr></thead>
     <tbody>${linesHtml || '<tr><td colspan="5" class="muted">No confirmed entries yet.</td></tr>'}</tbody>
   </table>
 
-  <h2>2. Open Questions for CPA Review (${pkg.openQuestions.length})</h2>
+  <h2>2. Open Questions for Accountant Review (${pkg.openQuestions.length})</h2>
   ${openQuestionsHtml}
 
-  <h2>3. Contractor Payees &amp; 1099-NEC Tracker ($2,000+ Threshold)</h2>
+  <h2>3. Contractor Payees (${escapeHtml(pkg.contractorFormName)}${pkg.contractorThreshold > 0 ? ` · ${escapeHtml(thresholdFormatted)}+` : ''})</h2>
   ${contractorsHtml}
 
-  <h2>4. Business Mileage Log (${pkg.mileageTotalMiles.toFixed(1)} mi &rarr; ${escapeHtml(formatCurrency(pkg.mileageTotalDeduction, pkg.homeCurrency))})</h2>
+  <h2>4. Business Distance Log (${pkg.mileageTotalMiles.toFixed(1)} ${unit} &rarr; ${escapeHtml(formatCurrency(pkg.mileageTotalDeduction, pkg.homeCurrency))})</h2>
   ${mileageHtml}
 
   <h2>5. Receipt Ledger &amp; Attached Receipt Images (${allRealReceipts.length} entries &middot; ${imageMap.size} images)</h2>
-  ${receiptsHtml || '<p class="muted">No non-sample receipts recorded for this year.</p>'}
+  ${receiptsHtml || '<p class="muted">No non-sample receipts recorded for this period.</p>'}
 
   <div class="disclaimer">${escapeHtml(KEPTHAT_DISCLAIMER)}</div>
 </body>
 </html>`;
 
-  return { html, filename: `KepThat_${pkg.taxYear}_CPA_Package.html`, embeddedImages: imageMap.size };
+  return { html, filename: `KepThat_${pkg.periodSlug}_CPA_Package.html`, embeddedImages: imageMap.size };
 }
 
 export async function downloadCpaPackageHtml(pkg: CpaPackageData): Promise<{ embeddedImages: number }> {
@@ -600,8 +652,8 @@ export async function shareOrDownloadCpaPackage(
     try {
       await nav.share({
         files: [file],
-        title: `${pkg.businessName} ${pkg.taxYear} receipts for my accountant`,
-        text: `My ${pkg.taxYear} Schedule C receipts and totals from KepThat.`,
+        title: `${pkg.businessName} ${pkg.periodLabel} receipts for my accountant`,
+        text: `My ${pkg.periodLabel} ${pkg.taxFormShortName} receipts and totals from KepThat.`,
       });
       return { embeddedImages, method: 'shared' };
     } catch (err) {
@@ -620,7 +672,7 @@ export function downloadCpaPackageJson(pkg: CpaPackageData) {
     disclaimer: KEPTHAT_DISCLAIMER,
   };
   triggerFileDownload(
-    `KepThat_${pkg.taxYear}_CPA_Package.json`,
+    `KepThat_${pkg.periodSlug}_CPA_Package.json`,
     JSON.stringify(payload, null, 2),
     'application/json;charset=utf-8;'
   );

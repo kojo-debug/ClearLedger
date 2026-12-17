@@ -12,10 +12,12 @@ import type {
   VehicleDeductionMethod,
 } from '../types/receipt';
 
-/** Treas. Reg. §1.263(a)-1(f) de minimis safe harbor limit for taxpayers without an AFS. */
+import { getCountryTaxConfig, normalizeCountryCode } from './countryTaxRules';
+
+/** Treas. Reg. §1.263(a)-1(f) de minimis safe harbor limit for US taxpayers without an AFS. */
 export const DE_MINIMIS_LIMIT = 2500;
 
-/** First-year rate for 5-year MACRS property, half-year convention (computers, cameras, etc.). */
+/** First-year rate for US 5-year MACRS property, half-year convention (computers, cameras, etc.). */
 export const MACRS_5YR_FIRST_YEAR_PERCENT = 20;
 
 export const EQUIPMENT_TREATMENT_LABELS: Record<Exclude<EquipmentTreatment, 'none'>, string> = {
@@ -25,33 +27,64 @@ export const EQUIPMENT_TREATMENT_LABELS: Record<Exclude<EquipmentTreatment, 'non
   depreciate: 'Regular depreciation over 5 years (MACRS)',
 };
 
+export function getEquipmentTreatmentLabel(
+  treatment: Exclude<EquipmentTreatment, 'none'>,
+  country?: string
+): string {
+  const cfg = getCountryTaxConfig(country);
+  if (treatment === 'de_minimis') return cfg.instantExpenseLabel;
+  if (cfg.code === 'US') return EQUIPMENT_TREATMENT_LABELS[treatment];
+  if (treatment === 'depreciate') {
+    return `Capital depreciation / allowance (${cfg.depreciationFirstYearPercent}% Year 1)`;
+  }
+  if (treatment === 'section_179') return 'Accelerated first-year write-off';
+  return 'Special first-year allowance';
+}
+
+export function getEquipmentThreshold(country?: string): number {
+  return getCountryTaxConfig(country).equipmentThreshold;
+}
+
 /**
- * Which equipment choices are legal for a given item cost.
- * De minimis only covers an item or invoice of $2,500 or less, so it is never offered above that.
+ * Which equipment choices are legal for a given item cost and country.
+ * Instant write-off / de minimis is only offered at or below the country's threshold.
  */
-export function equipmentTreatmentOptions(itemCost: number): Exclude<EquipmentTreatment, 'none'>[] {
-  if (itemCost > DE_MINIMIS_LIMIT) return ['section_179', 'bonus', 'depreciate'];
-  return ['de_minimis', 'section_179', 'depreciate'];
+export function equipmentTreatmentOptions(
+  itemCost: number,
+  country?: string
+): Exclude<EquipmentTreatment, 'none'>[] {
+  const code = normalizeCountryCode(country);
+  const limit = getEquipmentThreshold(code);
+  if (code === 'US') {
+    if (itemCost > limit) return ['section_179', 'bonus', 'depreciate'];
+    return ['de_minimis', 'section_179', 'depreciate'];
+  }
+  if (itemCost > limit) return ['depreciate'];
+  return ['de_minimis', 'depreciate'];
 }
 
-export function defaultEquipmentTreatment(itemCost: number): EquipmentTreatment {
-  return itemCost > DE_MINIMIS_LIMIT ? 'none' : 'de_minimis';
+export function defaultEquipmentTreatment(itemCost: number, country?: string): EquipmentTreatment {
+  const limit = getEquipmentThreshold(country);
+  return itemCost > limit ? 'none' : 'de_minimis';
 }
 
-/** Keeps a stored treatment valid for the item's cost (e.g. de minimis on a $2,800 laptop becomes unset). */
+/** Keeps a stored treatment valid for the item's cost and country. */
 export function coerceEquipmentTreatment(
   treatment: EquipmentTreatment | undefined,
-  itemCost: number
+  itemCost: number,
+  country?: string
 ): EquipmentTreatment {
-  if (!treatment || treatment === 'none') return defaultEquipmentTreatment(itemCost);
-  return (equipmentTreatmentOptions(itemCost) as EquipmentTreatment[]).includes(treatment)
+  if (!treatment || treatment === 'none') return defaultEquipmentTreatment(itemCost, country);
+  return (equipmentTreatmentOptions(itemCost, country) as EquipmentTreatment[]).includes(treatment)
     ? treatment
     : 'none';
 }
 
 /** Share of the cost deducted this year for equipment, before business-use %. */
-export function equipmentFirstYearPercent(treatment: EquipmentTreatment): number {
-  if (treatment === 'depreciate') return MACRS_5YR_FIRST_YEAR_PERCENT;
+export function equipmentFirstYearPercent(treatment: EquipmentTreatment, country?: string): number {
+  if (treatment === 'depreciate') {
+    return getCountryTaxConfig(country).depreciationFirstYearPercent;
+  }
   return 100;
 }
 

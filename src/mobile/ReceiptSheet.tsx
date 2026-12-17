@@ -13,14 +13,19 @@ import {
   type VehicleCostType,
 } from '../types/receipt';
 import {
-  DE_MINIMIS_LIMIT,
-  EQUIPMENT_TREATMENT_LABELS,
   coerceEquipmentTreatment,
   defaultBusinessUsePercent,
   equipmentTreatmentOptions,
+  getEquipmentThreshold,
+  getEquipmentTreatmentLabel,
   guessVehicleCostType,
   usesBusinessUsePercent,
 } from '../lib/taxRules';
+import {
+  getCategoryTaxLine,
+  getCountryDefaultDeductiblePercent,
+  getCountryTaxConfig,
+} from '../lib/countryTaxRules';
 import { reviewIssues, type ReviewField } from '../lib/reviewChecks';
 import { findPotentialDuplicates } from '../lib/cpaPackage';
 import { fetchFxRate } from '../lib/receiptCapture';
@@ -122,11 +127,19 @@ export function ReceiptSheet({
     [draft, nums, homeCurrency]
   );
 
+  const country = profile?.country;
+  const countryCfg = getCountryTaxConfig(country);
+  const equipmentThreshold = getEquipmentThreshold(country);
+
   // The same function that saves the receipt computes the preview, so they can never disagree.
-  const preview = useMemo(() => sanitizeReceiptPayload('preview', form), [form]);
+  const preview = useMemo(() => sanitizeReceiptPayload('preview', form, country), [form, country]);
   const issues = useMemo(
-    () => reviewIssues({ ...form, convertedAmount: preview.convertedAmount, equipmentTreatment: preview.equipmentTreatment }),
-    [form, preview]
+    () =>
+      reviewIssues(
+        { ...form, convertedAmount: preview.convertedAmount, equipmentTreatment: preview.equipmentTreatment },
+        country
+      ),
+    [form, preview, country]
   );
   const flag = (field: ReviewField): string | false => issues.find((i) => i.field === field)?.message ?? false;
   const blocking = issues.filter((i) => i.blocking);
@@ -159,7 +172,7 @@ export function ReceiptSheet({
       category,
       status: category === 'Entertainment' ? 'non_deductible' : prev.status === 'non_deductible' ? 'needs_review' : prev.status,
       equipmentTreatment:
-        category === 'Equipment & Hardware' ? coerceEquipmentTreatment(prev.equipmentTreatment, converted) : 'none',
+        category === 'Equipment & Hardware' ? coerceEquipmentTreatment(prev.equipmentTreatment, converted, country) : 'none',
       inServiceDate: category === 'Equipment & Hardware' ? prev.inServiceDate || prev.date : '',
       vehicleCostType:
         category === 'Vehicle & Mileage'
@@ -171,7 +184,11 @@ export function ReceiptSheet({
     setNums((prev) => ({
       ...prev,
       businessUsePercent: String(defaultBusinessUsePercent(category, profile)),
-      deductiblePercent: String(category === 'Entertainment' ? 0 : CATEGORY_META[category].defaultDeductiblePercent),
+      deductiblePercent: String(
+        category === 'Entertainment' || category === 'Business Meals'
+          ? getCountryDefaultDeductiblePercent(category, country)
+          : CATEGORY_META[category].defaultDeductiblePercent
+      ),
     }));
   };
 
@@ -196,7 +213,7 @@ export function ReceiptSheet({
     setSaving(true);
     try {
       if (form.category === 'Travel & Lodging' && split.on) {
-        const forms = buildHotelSplit(final, split);
+        const forms = buildHotelSplit(final, split, countryCfg.mealsDeductiblePercent);
         if (!forms) {
           setError('Enter at least one amount to split, and who was at any meals.');
           setSaving(false);
@@ -361,7 +378,7 @@ export function ReceiptSheet({
         </div>
 
         <div>
-          <FieldLabel htmlFor="rs-category" hint={CATEGORY_META[form.category].taxLineCode.replace('Schedule C · ', '')}>
+          <FieldLabel htmlFor="rs-category" hint={getCategoryTaxLine(form.category, country, preview.equipmentTreatment).code}>
             What kind of expense
           </FieldLabel>
           <select
@@ -404,13 +421,20 @@ export function ReceiptSheet({
               placeholder="e.g. Dana Ruiz, client at Northwind"
               onChange={(e) => set('mealAttendees', e.target.value)}
             />
-            <p className="text-[13px] text-muted mt-1.5">Business meals are 50% deductible.</p>
+            <p className="text-[13px] text-muted mt-1.5">{countryCfg.mealsNote}</p>
           </div>
         )}
 
         {isContractor && (
           <div>
-            <FieldLabel htmlFor="rs-contractor" hint="For 1099-NEC at $2,000+">
+            <FieldLabel
+              htmlFor="rs-contractor"
+              hint={
+                countryCfg.contractorThreshold > 0
+                  ? `${countryCfg.contractorFormName} at ${countryCfg.contractorThreshold.toLocaleString()}+`
+                  : countryCfg.contractorFormName
+              }
+            >
               Contractor name
             </FieldLabel>
             <input
@@ -439,8 +463,8 @@ export function ReceiptSheet({
             <p className="text-[13px] text-muted mt-1.5 leading-snug">
               {vehicleMethod === 'mileage'
                 ? (draft.vehicleCostType || 'operating') === 'operating'
-                  ? 'You use the standard mileage rate, so this is kept for records but not deducted. The mileage rate already covers it.'
-                  : 'Parking and tolls are deducted on top of the mileage rate.'
+                  ? `You use the ${countryCfg.distanceUnit === 'km' ? 'standard distance rate' : 'standard mileage rate'}, so this is kept for records but not deducted. The rate already covers it.`
+                  : 'Parking and tolls are deducted on top of the distance rate.'
                 : 'Actual expenses: deducted at your business-use %.'}
             </p>
           </div>
@@ -459,18 +483,18 @@ export function ReceiptSheet({
                 onChange={(e) => set('equipmentTreatment', e.target.value as EquipmentTreatment)}
               >
                 {preview.equipmentTreatment === 'none' && <option value="none">Choose one</option>}
-                {equipmentTreatmentOptions(preview.convertedAmount).map((t) => (
+                {equipmentTreatmentOptions(preview.convertedAmount, country).map((t) => (
                   <option key={t} value={t}>
-                    {EQUIPMENT_TREATMENT_LABELS[t]}
+                    {getEquipmentTreatmentLabel(t, country)}
                   </option>
                 ))}
               </select>
               <p className="text-[13px] text-muted mt-1.5 leading-snug">
-                {preview.convertedAmount > DE_MINIMIS_LIMIT
-                  ? 'Over $2,500 per item, so the de minimis safe harbor does not apply. Your accountant files Form 4562.'
+                {preview.convertedAmount > equipmentThreshold
+                  ? countryCfg.equipmentAboveThresholdNote
                   : preview.equipmentTreatment === 'de_minimis'
-                    ? 'Expensed this year on line 22. Your accountant attaches the de minimis election.'
-                    : 'Line 13 through Form 4562.'}
+                    ? countryCfg.equipmentBelowThresholdNote
+                    : `${countryCfg.formShortName} capital equipment treatment.`}
               </p>
             </div>
             {preview.equipmentTreatment !== 'de_minimis' && preview.equipmentTreatment !== 'none' && (
@@ -532,7 +556,7 @@ export function ReceiptSheet({
             {split.on && (
               <>
                 <p className="text-[13px] text-muted leading-snug">
-                  Room charges are 100% deductible, meals 50%, and personal extras (spa, movies) 0%.
+                  Room charges are 100% deductible, meals {countryCfg.mealsDeductiblePercent}%, and personal extras (spa, movies) 0%.
                 </p>
                 <div className="grid grid-cols-3 gap-2">
                   {(
@@ -628,7 +652,14 @@ export function ReceiptSheet({
             </div>
             {showDeductiblePct && (
               <div>
-                <FieldLabel htmlFor="rs-ded" hint={`Usually ${CATEGORY_META[form.category].defaultDeductiblePercent}%`}>
+                <FieldLabel
+                  htmlFor="rs-ded"
+                  hint={`Usually ${
+                    form.category === 'Business Meals' || form.category === 'Entertainment'
+                      ? getCountryDefaultDeductiblePercent(form.category, country)
+                      : CATEGORY_META[form.category].defaultDeductiblePercent
+                  }%`}
+                >
                   Deductible share
                 </FieldLabel>
                 <input id="rs-ded" className={inputClass} inputMode="numeric" value={nums.deductiblePercent} onChange={(e) => setNum('deductiblePercent', e.target.value)} />
@@ -684,7 +715,8 @@ export function ReceiptSheet({
 
 function buildHotelSplit(
   base: ReceiptFormValues,
-  split: { lodging: string; meals: string; incidentals: string; attendees: string }
+  split: { lodging: string; meals: string; incidentals: string; attendees: string },
+  mealsDeductiblePercent = 50
 ): ReceiptFormValues[] | null {
   const lodging = Math.max(0, Number(split.lodging) || 0);
   const meals = Math.max(0, Number(split.meals) || 0);
@@ -704,7 +736,7 @@ function buildHotelSplit(
       amount: meals,
       taxAmount: 0,
       category: 'Business Meals',
-      deductiblePercent: 50,
+      deductiblePercent: mealsDeductiblePercent,
       mealAttendees: attendees,
     });
   }

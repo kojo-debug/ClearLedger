@@ -38,7 +38,7 @@ export function SignInScreen({
       <header className="safe-top">
         <div className="max-w-5xl mx-auto px-5 h-16 flex items-center justify-between">
           <Wordmark />
-          <a href="#pricing" className="min-h-[44px] px-2 flex items-center text-[15px] font-semibold text-carbon">
+          <a href="#pricing" className="min-h-[44px] px-2 flex items-center text-[15px] font-semibold text-carbon whitespace-nowrap shrink-0">
             Pricing
           </a>
         </div>
@@ -47,11 +47,11 @@ export function SignInScreen({
       <main>
         <section className="max-w-5xl mx-auto px-5 pt-4 pb-12 md:pt-12 md:pb-20 grid md:grid-cols-[1.1fr_0.9fr] gap-10 md:gap-14 items-center">
           <div>
-            <h1 className="text-[clamp(36px,9.5vw,64px)] font-extrabold tracking-[-0.03em] leading-[0.98]" style={{ fontStretch: '108%' }}>
+            <h1 className="text-[clamp(36px,9.5vw,64px)] font-extrabold tracking-[-0.03em] leading-[0.98]" style={{ fontStretch: '108%', textWrap: 'balance' }}>
               Snap receipts now. Send your accountant one file in April.
             </h1>
-            <p className="mt-5 text-[17px] md:text-[19px] text-ink-soft leading-relaxed max-w-[34ch]">
-              KepThat reads each receipt, files it under the right Schedule C line, and keeps the photo safe in your account.
+            <p className="mt-5 text-[17px] md:text-[19px] text-ink-soft leading-relaxed max-w-[36ch]">
+              KepThat reads each receipt, puts it on the right IRS Schedule C line, and keeps every photo backed up in your account.
             </p>
 
             {authError && (
@@ -60,9 +60,9 @@ export function SignInScreen({
               </p>
             )}
 
-            <div className="mt-7 flex flex-col gap-3 max-w-sm">
+            <div className="mt-7 flex flex-col gap-3 max-w-md">
               {signedIn ? (
-                <button type="button" onClick={onOpenApp} className="min-h-[56px] rounded-2xl bg-carbon text-white text-[17px] font-semibold">
+                <button type="button" onClick={onOpenApp} className="min-h-[56px] rounded-2xl bg-carbon hover:bg-carbon-deep text-white text-[17px] font-semibold transition-colors cursor-pointer">
                   Open my receipts
                 </button>
               ) : (
@@ -71,7 +71,7 @@ export function SignInScreen({
                     type="button"
                     onClick={onGoogle}
                     disabled={signingIn !== null}
-                    className="min-h-[56px] rounded-2xl bg-carbon text-white text-[17px] font-semibold flex items-center justify-center gap-3 disabled:opacity-60"
+                    className="min-h-[56px] rounded-2xl bg-carbon hover:bg-carbon-deep text-white text-[17px] font-semibold flex items-center justify-center gap-3 disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <GoogleMark />
                     {signingIn === 'google' ? 'Opening Google…' : 'Continue with Google'}
@@ -80,12 +80,14 @@ export function SignInScreen({
                     type="button"
                     onClick={onGitHub}
                     disabled={signingIn !== null}
-                    className="min-h-[56px] rounded-2xl border-[1.5px] border-ink/15 bg-slip text-[17px] font-semibold flex items-center justify-center gap-3 disabled:opacity-60"
+                    className="min-h-[56px] rounded-2xl border-[1.5px] border-ink/15 bg-slip hover:bg-carbon-wash/50 text-[17px] font-semibold flex items-center justify-center gap-3 disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <GitHubMark />
                     {signingIn === 'github' ? 'Opening GitHub…' : 'Continue with GitHub'}
                   </button>
-                  <p className="text-[14px] text-muted">Free for 12 AI scans a month. No card needed.</p>
+                  <p className="text-[14px] text-muted">
+                    Free for 12 AI scans a month. Made for U.S. sole proprietors and 1099 contractors.
+                  </p>
                 </>
               )}
             </div>
@@ -102,8 +104,8 @@ export function SignInScreen({
             <ol className="mt-7 grid md:grid-cols-3 gap-7 md:gap-10">
               {[
                 ['Snap', 'Take a photo the moment you’re handed a receipt. Got a stack? Keep shooting; each one saves right away.'],
-                ['Check', 'The scan fills in store, total and date. You confirm, and add who was at the meal or what the purchase was for.'],
-                ['Send', 'At tax time, tap Send to my accountant. They get line totals, open questions and every photo in one file.'],
+                ['Check', 'The scan fills in store, total and date. Confirm who was at the meal or what it was for.'],
+                ['Send', 'Export monthly or yearly Schedule C reports anytime, or hand your accountant one file with every photo.'],
               ].map(([title, body], i) => (
                 <li key={title} className="flex gap-4">
                   <span className="amount-display text-[40px] text-carbon leading-none w-7 shrink-0">{i + 1}</span>
@@ -140,17 +142,17 @@ export function SignInScreen({
   );
 }
 
-/** The hero shows the product's own artifact: a scanned receipt with the one field the scan couldn't settle marked in highlighter. */
+/** The hero shows the product's own artifact: a scanned receipt waiting on one line. */
 function HeroSlip() {
   return (
     <figure className="relative mx-auto w-full max-w-[340px] md:rotate-[1.5deg]" aria-label="Example of a scanned receipt in KepThat">
-      <div className="slip rounded-t-2xl px-6 pt-6 shadow-[0_24px_48px_-24px_rgba(23,26,51,0.35)]">
-        <div className="flex items-start justify-between">
+      <div className="slip rounded-t-2xl px-6 pt-6 shadow-[0_24px_48px_-24px_rgba(20,24,48,0.35)]">
+        <div className="flex items-start justify-between gap-2">
           <div>
             <p className="text-[18px] font-bold leading-tight">Juniper &amp; Rye</p>
             <p className="text-[14px] text-muted">Mar 14, 2026</p>
           </div>
-          <p className="amount-wide text-[22px]">$86.40</p>
+          <p className="amount-wide text-[21px] whitespace-nowrap">$86.40</p>
         </div>
         <div className="dashed-rule my-4" />
         <dl className="space-y-2.5 text-[15px]">
@@ -174,10 +176,10 @@ function HeroSlip() {
           </div>
         </dl>
         <div className="dashed-rule my-4" />
-        <div className="flex items-end justify-between">
+        <div className="flex items-end justify-between gap-2">
           <div>
-            <p className="text-[13px] text-muted">Schedule C line 24b, 50%</p>
-            <p className="amount-wide text-[24px]">$50.20</p>
+            <p className="text-[13px] text-muted">Line 24b · 50%</p>
+            <p className="amount-wide text-[24px] text-sage-deep">$43.20</p>
           </div>
           <span className="text-[13px] font-semibold text-hi-deep text-right leading-snug">
             One field left,

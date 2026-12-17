@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Car, ChevronRight, CreditCard, Download, LineChart, List, LogOut, SlidersHorizontal } from 'lucide-react';
 import type { UserProfile, VehicleDeductionMethod } from '../types/receipt';
 import type { KepThatPlan } from '../lib/pricingPlans';
+import type { TaxCountryCode } from '../lib/countryTaxRules';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { FieldLabel, PrimaryButton, Segmented, inputClass } from './ui';
 
@@ -24,8 +25,8 @@ export function MoreScreen({ email, name, plan, scansUsed, year, years, onChange
   const rows: Array<{ page: MorePage; label: string; detail: string; icon: typeof Car }> = [
     { page: 'receipts', label: 'All receipts', detail: 'Search, filter and edit', icon: List },
     { page: 'mileage', label: 'Mileage log', detail: 'Business trips and vehicle method', icon: Car },
-    { page: 'details', label: 'Charts and 1099 tracker', detail: 'Monthly totals and contractors', icon: LineChart },
-    { page: 'settings', label: 'Tax settings', detail: 'Tax rate, home office, vehicle', icon: SlidersHorizontal },
+    { page: 'details', label: 'Charts and contractor tracker', detail: 'Monthly totals and 1099 payees', icon: LineChart },
+    { page: 'settings', label: 'Tax settings', detail: 'Tax rate %, home office, vehicle (US Schedule C)', icon: SlidersHorizontal },
     { page: 'billing', label: 'Plan', detail: `${plan.name}, ${scansUsed} of ${plan.ocrLimitPerMonth} scans used this month`, icon: CreditCard },
   ];
 
@@ -62,7 +63,7 @@ export function MoreScreen({ email, name, plan, scansUsed, year, years, onChange
           const Icon = row.icon;
           return (
             <li key={row.page}>
-              <button type="button" onClick={() => onOpen(row.page)} className="w-full min-h-[64px] px-4 py-3 flex items-center gap-3.5 text-left active:bg-carbon-wash">
+              <button type="button" onClick={() => onOpen(row.page)} className="w-full min-h-[64px] px-4 py-3 flex items-center gap-3.5 text-left active:bg-carbon-wash cursor-pointer">
                 <Icon className="w-5 h-5 text-carbon shrink-0" />
                 <span className="flex-1 min-w-0">
                   <span className="block text-[16px] font-semibold">{row.label}</span>
@@ -102,6 +103,7 @@ export function MoreScreen({ email, name, plan, scansUsed, year, years, onChange
 
 export interface TaxSettings {
   businessName: string;
+  country: TaxCountryCode;
   defaultTaxRate: number;
   currency: string;
   homeOfficeBusinessUsePercent: number;
@@ -122,6 +124,7 @@ export function SettingsScreen({ profile, onSave }: { profile: UserProfile | nul
     try {
       await onSave({
         ...s,
+        country: 'US',
         defaultTaxRate: clamp(s.defaultTaxRate),
         homeOfficeBusinessUsePercent: clamp(s.homeOfficeBusinessUsePercent),
         vehicleBusinessUsePercent: clamp(s.vehicleBusinessUsePercent),
@@ -135,6 +138,10 @@ export function SettingsScreen({ profile, onSave }: { profile: UserProfile | nul
 
   return (
     <form onSubmit={submit} className="space-y-5 pb-8 pt-2">
+      <div className="rounded-xl bg-slip border border-rule px-3.5 py-2.5 text-[13px] text-ink-soft">
+        <span className="font-semibold text-ink">United States · IRS Schedule C (Form 1040)</span>
+        <span className="block text-muted mt-0.5">Additional countries will be supported in a future release.</span>
+      </div>
       <div>
         <FieldLabel htmlFor="st-name">Business name</FieldLabel>
         <input id="st-name" className={inputClass} value={s.businessName} onChange={(e) => setS({ ...s, businessName: e.target.value })} />
@@ -175,7 +182,7 @@ export function SettingsScreen({ profile, onSave }: { profile: UserProfile | nul
             ? 'Your mileage log counts. Fuel and repair receipts are kept but not deducted; parking and tolls still count.'
             : s.vehicleDeductionMethod === 'actual'
               ? 'Fuel, repairs and insurance count at your business-use share. The mileage log proves that share.'
-              : 'Until you choose, KepThat uses the mileage rate if you log trips, otherwise actual costs. It never adds both.'}
+              : 'Until you choose, KepThat uses the mileage rate if you log miles, otherwise actual costs. It never adds both.'}
         </p>
       </div>
       {s.vehicleDeductionMethod !== 'mileage' && (
@@ -198,6 +205,7 @@ function clamp(n: number) {
 function fromProfile(p: UserProfile | null): TaxSettings {
   return {
     businessName: p?.businessName || '',
+    country: 'US',
     defaultTaxRate: p?.defaultTaxRate ?? 25,
     currency: p?.currency || 'USD',
     homeOfficeBusinessUsePercent: p?.homeOfficeBusinessUsePercent ?? 25,

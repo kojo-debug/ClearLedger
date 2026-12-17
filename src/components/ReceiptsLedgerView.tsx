@@ -9,18 +9,20 @@ import {
   Search,
 } from 'lucide-react';
 import {
-  CATEGORY_META,
   TAX_CATEGORIES,
   normalizeTaxCategory,
   type Receipt,
   type ReceiptStatus,
 } from '../types/receipt';
 import { getCategoryVisual } from '../lib/categoryStyles';
+import { getCategoryTaxLine, type TaxCountryCode } from '../lib/countryTaxRules';
+import { reportingCategory } from '../lib/taxRules';
 import { formatCurrency, getReceiptHomeGross } from '../lib/exportReports';
 import { KEPTHAT_DISCLAIMER } from '../lib/cpaPackage';
 
 interface ReceiptsLedgerViewProps {
   year: number;
+  country?: TaxCountryCode;
   currency: string;
   receipts: Receipt[];
   selectedMonth: number | null;
@@ -49,6 +51,7 @@ type SortField = 'date' | 'vendor' | 'amount' | 'deductibleAmount';
 
 export function ReceiptsLedgerView({
   year,
+  country,
   currency,
   receipts,
   selectedMonth,
@@ -419,7 +422,7 @@ export function ReceiptsLedgerView({
                             <div>
                               <div className={`font-medium ${visual.accentText}`}>{cat}</div>
                               <div className="text-[10px] text-slate-400">
-                                {CATEGORY_META[cat]?.taxLineCode}
+                                {getCategoryTaxLine(reportingCategory(r), country, r.equipmentTreatment).code}
                               </div>
                             </div>
                           </div>

@@ -12,12 +12,13 @@ import {
   type VehicleCostType,
 } from '../types/receipt';
 import {
-  EQUIPMENT_TREATMENT_LABELS,
   coerceEquipmentTreatment,
   defaultBusinessUsePercent,
   equipmentTreatmentOptions,
+  getEquipmentTreatmentLabel,
   guessVehicleCostType,
 } from '../lib/taxRules';
+import { getCategoryTaxLine, getCountryDefaultDeductiblePercent } from '../lib/countryTaxRules';
 import { reviewIssues, type ReviewField } from '../lib/reviewChecks';
 import { findPotentialDuplicates } from '../lib/cpaPackage';
 import { formatCurrency } from '../lib/exportReports';
@@ -165,8 +166,12 @@ function ReviewSlip({
     };
   }, [receipt.id, receipt.hasLocalImage, receipt.cloudImageUrl]);
 
-  const preview = useMemo(() => sanitizeReceiptPayload('preview', draft), [draft]);
-  const issues = reviewIssues({ ...draft, convertedAmount: preview.convertedAmount, equipmentTreatment: preview.equipmentTreatment });
+  const country = profile?.country;
+  const preview = useMemo(() => sanitizeReceiptPayload('preview', draft, country), [draft, country]);
+  const issues = reviewIssues(
+    { ...draft, convertedAmount: preview.convertedAmount, equipmentTreatment: preview.equipmentTreatment },
+    country
+  );
   const flag = (f: ReviewField) => issues.find((i) => i.field === f)?.message ?? false;
   const blocking = issues.filter((i) => i.blocking);
   const dupes = useMemo(
@@ -185,9 +190,12 @@ function ReviewSlip({
       ...d,
       category,
       businessUsePercent: defaultBusinessUsePercent(category, profile),
-      deductiblePercent: category === 'Entertainment' ? 0 : CATEGORY_META[category].defaultDeductiblePercent,
+      deductiblePercent:
+        category === 'Entertainment' || category === 'Business Meals'
+          ? getCountryDefaultDeductiblePercent(category, country)
+          : CATEGORY_META[category].defaultDeductiblePercent,
       status: category === 'Entertainment' ? 'non_deductible' : 'needs_review',
-      equipmentTreatment: category === 'Equipment & Hardware' ? coerceEquipmentTreatment(d.equipmentTreatment, preview.convertedAmount) : 'none',
+      equipmentTreatment: category === 'Equipment & Hardware' ? coerceEquipmentTreatment(d.equipmentTreatment, preview.convertedAmount, country) : 'none',
       inServiceDate: category === 'Equipment & Hardware' ? d.inServiceDate || d.date : '',
       vehicleCostType: category === 'Vehicle & Mileage' ? d.vehicleCostType || guessVehicleCostType(d.vendor, d.lineItemsSummary, d.notes) : undefined,
     }));
@@ -280,7 +288,7 @@ function ReviewSlip({
           </div>
         )}
 
-        <QuickField id={`c-${receipt.id}`} label="Kind of expense" hint={CATEGORY_META[draft.category].taxLineCode.replace('Schedule C · ', '')}>
+        <QuickField id={`c-${receipt.id}`} label="Kind of expense" hint={getCategoryTaxLine(draft.category, country, preview.equipmentTreatment).code}>
           <select id={`c-${receipt.id}`} className={inputClass} value={draft.category} onChange={(e) => changeCategory(e.target.value as TaxCategory)}>
             {TAX_CATEGORIES.map((c) => (
               <option key={c} value={c}>
@@ -320,9 +328,9 @@ function ReviewSlip({
               onChange={(e) => set('equipmentTreatment', e.target.value as EquipmentTreatment)}
             >
               {preview.equipmentTreatment === 'none' && <option value="none">Choose one</option>}
-              {equipmentTreatmentOptions(preview.convertedAmount).map((t) => (
+              {equipmentTreatmentOptions(preview.convertedAmount, country).map((t) => (
                 <option key={t} value={t}>
-                  {EQUIPMENT_TREATMENT_LABELS[t]}
+                  {getEquipmentTreatmentLabel(t, country)}
                 </option>
               ))}
             </select>

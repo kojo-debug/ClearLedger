@@ -1,5 +1,6 @@
 import type { Receipt, ReceiptFormValues } from '../types/receipt';
-import { DE_MINIMIS_LIMIT } from './taxRules';
+import { getCountryTaxConfig, normalizeCountryCode } from './countryTaxRules';
+import { getEquipmentThreshold } from './taxRules';
 
 export type ReviewField =
   | 'vendor'
@@ -38,10 +39,13 @@ type Checkable = Pick<
  * What still needs a human before a receipt can count. These drive the yellow highlighter
  * marks on the review slip and decide whether "Confirm" is enabled.
  */
-export function reviewIssues(r: Checkable): ReviewIssue[] {
+export function reviewIssues(r: Checkable, country?: string): ReviewIssue[] {
   const issues: ReviewIssue[] = [];
   if (r.status === 'non_deductible') return issues;
   const home = r.convertedAmount ?? (Number(r.amount) || 0) * (Number(r.exchangeRate) || 1);
+  const code = normalizeCountryCode(country);
+  const cfg = getCountryTaxConfig(code);
+  const threshold = getEquipmentThreshold(code);
 
   if (!r.vendor?.trim() || r.vendor === 'Unreadable receipt' || r.vendor === 'Receipt photo') {
     issues.push({ field: 'vendor', message: 'Who was this paid to?', blocking: true });
@@ -60,8 +64,10 @@ export function reviewIssues(r: Checkable): ReviewIssue[] {
       issues.push({
         field: 'equipmentTreatment',
         message:
-          home > DE_MINIMIS_LIMIT
-            ? 'Over $2,500: pick Section 179, bonus or depreciation'
+          home > threshold
+            ? code === 'US'
+              ? 'Over $2,500: pick Section 179, bonus or depreciation'
+              : `Over ${cfg.defaultCurrency} ${threshold.toLocaleString()}: select capital depreciation`
             : 'Pick how to deduct this equipment',
         blocking: true,
       });
@@ -79,8 +85,8 @@ export function reviewIssues(r: Checkable): ReviewIssue[] {
   return issues;
 }
 
-export function canConfirm(r: Checkable): boolean {
-  return !reviewIssues(r).some((i) => i.blocking);
+export function canConfirm(r: Checkable, country?: string): boolean {
+  return !reviewIssues(r, country).some((i) => i.blocking);
 }
 
 export function receiptToCheckable(r: Receipt): Checkable {

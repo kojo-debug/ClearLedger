@@ -45,10 +45,22 @@ export function MonthlySummaryChart({
     });
   }, [months]);
 
+  const currencySymbol = useMemo(() => {
+    try {
+      const parts = new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: currency || 'USD',
+      }).formatToParts(0);
+      return parts.find((p) => p.type === 'currency')?.value ?? '$';
+    } catch {
+      return '$';
+    }
+  }, [currency]);
+
   const formatYAxis = (value: number) => {
-    if (value === 0) return '$0';
-    if (value >= 1000) return `$${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}k`;
-    return `$${value}`;
+    if (value === 0) return `${currencySymbol}0`;
+    if (value >= 1000) return `${currencySymbol}${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}k`;
+    return `${currencySymbol}${value}`;
   };
 
   return (
