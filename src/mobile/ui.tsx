@@ -211,11 +211,13 @@ export function Segmented<T extends string>({
 
 export function Wordmark({ className = '' }: { className?: string }) {
   return (
-    <span className={`inline-flex items-center gap-2 font-extrabold tracking-tight text-[20px] ${className}`} style={{ fontStretch: '112%' }}>
-      <span aria-hidden="true" className="relative w-[22px] h-[26px] bg-carbon rounded-[3px] [clip-path:polygon(0_0,100%_0,100%_86%,83%_100%,67%_86%,50%_100%,33%_86%,17%_100%,0_86%)]">
-        <span className="absolute left-[5px] right-[5px] top-[7px] h-[2px] bg-white/85" />
-        <span className="absolute left-[5px] right-[9px] top-[12px] h-[2px] bg-white/85" />
-      </span>
+    <span className={`inline-flex items-center gap-2.5 font-extrabold tracking-tight text-[20px] ${className}`} style={{ fontStretch: '112%' }}>
+      <img
+        src="/assets/aistudio/Gemini_Generated_Image_b3dcb8a04d01ee04_589eb85f.jpeg"
+        alt=""
+        aria-hidden="true"
+        className="w-9 h-9 rounded-[10px] object-cover shrink-0 shadow-xs"
+      />
       KepThat
     </span>
   );
