@@ -14,6 +14,7 @@ export interface CaptureItem {
   id: string;
   thumb: string | null;
   status: CaptureStatus;
+  needsReview?: boolean;
   vendor?: string;
   amount?: number;
   message?: string;
@@ -27,11 +28,12 @@ interface Options {
   onScanCounted: (count: number) => void;
 }
 
-const MAX_PARALLEL = 2;
+const MAX_PARALLEL = 4;
 
 /**
- * Batch capture: every photo is saved straight away (so nothing is lost if the scan fails),
- * read by the AI scanner in the background, and lands in Check for a quick confirm.
+ * High-throughput parallel capture queue:
+ * compresses photos quickly, runs 4 concurrent OCR extractions, and auto-saves
+ * ready-to-deduct receipts straight to the user's tax ledger with no manual entry.
  */
 export function useCaptureQueue({ profile, homeCurrency, scansLeft, saveReceipt, onScanCounted }: Options) {
   const [items, setItems] = useState<CaptureItem[]>([]);
@@ -47,19 +49,30 @@ export function useCaptureQueue({ profile, homeCurrency, scansLeft, saveReceipt,
 
   const processOne = useCallback(async (id: string, file: File) => {
     const { profile: p, homeCurrency: cur, saveReceipt: save, onScanCounted: counted } = optsRef.current;
-    let image: { base64: string; mimeType: string } | null = null;
+    let image: { base64: string; mimeType: string; thumb: string | null } | null = null;
+    let reservedSlot = false;
     try {
       image = await compressReceiptImage(file);
-      update(id, { status: 'reading', thumb: image.mimeType === 'application/pdf' ? null : image.base64 });
+      update(id, { status: 'reading', thumb: image.thumb });
 
       if (scansLeftRef.current <= 0) throw new ScanQuotaError('No AI scans left this month.');
-      const scan = await scanReceiptImage(image.base64, image.mimeType);
       scansLeftRef.current -= 1;
+      reservedSlot = true;
+
+      const scan = await scanReceiptImage(image.base64, image.mimeType);
       if (typeof scan.ocrScansThisMonth === 'number') counted(scan.ocrScansThisMonth);
       const form = await formFromScan(scan, p, cur);
       await save({ ...form, hasLocalImage: true }, image.base64);
-      update(id, { status: 'saved', vendor: form.vendor, amount: form.amount });
+      update(id, {
+        status: 'saved',
+        needsReview: form.status === 'needs_review',
+        vendor: form.vendor,
+        amount: form.amount,
+      });
     } catch (err) {
+      if (reservedSlot && !(err instanceof ScanQuotaError)) {
+        scansLeftRef.current += 1;
+      }
       if (!image) {
         update(id, { status: 'failed', message: err instanceof Error ? err.message : 'Could not read that file.' });
         return;
@@ -73,15 +86,16 @@ export function useCaptureQueue({ profile, homeCurrency, scansLeft, saveReceipt,
             vendor: 'Receipt photo',
             notes:
               err instanceof ScanQuotaError
-                ? 'Saved without an AI scan (monthly scans used up). Add the details.'
-                : 'The scan couldn’t read this one. Add the details.',
+                ? 'Saved without an AI scan (monthly scans used up).'
+                : 'Photo saved — receipt text could not be read automatically.',
             hasLocalImage: true,
           },
           image.base64
         );
         update(id, {
           status: 'photo_only',
-          message: err instanceof ScanQuotaError ? 'Saved. Out of AI scans, so add the details yourself.' : 'Saved. Add the details yourself.',
+          needsReview: true,
+          message: err instanceof ScanQuotaError ? 'Saved. Out of AI scans this month.' : 'Saved. Unreadable photo.',
         });
       } catch (saveErr) {
         update(id, { status: 'failed', message: saveErr instanceof Error ? saveErr.message : 'Could not save.' });
@@ -102,8 +116,8 @@ export function useCaptureQueue({ profile, homeCurrency, scansLeft, saveReceipt,
 
   const addFiles = useCallback(
     (files: FileList | File[]) => {
-      const list = Array.from(files).slice(0, 25);
-      const added: CaptureItem[] = list.map((file) => ({
+      const list = Array.from(files);
+      const added: CaptureItem[] = list.map(() => ({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         thumb: null,
         status: 'queued',

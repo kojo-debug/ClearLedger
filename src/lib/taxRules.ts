@@ -64,8 +64,10 @@ export function equipmentTreatmentOptions(
 }
 
 export function defaultEquipmentTreatment(itemCost: number, country?: string): EquipmentTreatment {
-  const limit = getEquipmentThreshold(country);
-  return itemCost > limit ? 'none' : 'de_minimis';
+  const code = normalizeCountryCode(country);
+  const limit = getEquipmentThreshold(code);
+  if (itemCost <= limit) return 'de_minimis';
+  return code === 'US' ? 'section_179' : 'depreciate';
 }
 
 /** Keeps a stored treatment valid for the item's cost and country. */

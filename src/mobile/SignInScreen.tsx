@@ -99,13 +99,13 @@ export function SignInScreen({
         <section className="bg-slip border-y border-rule">
           <div className="max-w-5xl mx-auto px-5 py-12 md:py-16">
             <h2 className="text-[26px] md:text-[32px] font-extrabold tracking-tight" style={{ fontStretch: '108%' }}>
-              Three taps a receipt
+              Zero data entry. Scan and save.
             </h2>
             <ol className="mt-7 grid md:grid-cols-3 gap-7 md:gap-10">
               {[
-                ['Snap', 'Take a photo the moment you’re handed a receipt. Got a stack? Keep shooting; each one saves right away.'],
-                ['Check', 'The scan fills in store, total and date. Confirm who was at the meal or what it was for.'],
-                ['Send', 'Export monthly or yearly Schedule C reports anytime, or hand your accountant one file with every photo.'],
+                ['Snap', 'Take a photo or upload a stack of receipts. Each one saves immediately and processes in parallel.'],
+                ['Auto-Extract', 'KepThat reads store, date, total, tax, tip, and Schedule C category—saving straight to your ledger.'],
+                ['Export', 'Download monthly or yearly Schedule C reports anytime, or hand your accountant one file with every photo.'],
               ].map(([title, body], i) => (
                 <li key={title} className="flex gap-4">
                   <span className="amount-display text-[40px] text-carbon leading-none w-7 shrink-0">{i + 1}</span>
@@ -142,7 +142,7 @@ export function SignInScreen({
   );
 }
 
-/** The hero shows the product's own artifact: a scanned receipt waiting on one line. */
+/** The hero shows the product's own artifact: an automatically extracted receipt ready for taxes. */
 function HeroSlip() {
   return (
     <figure className="relative mx-auto w-full max-w-[340px] md:rotate-[1.5deg]" aria-label="Example of a scanned receipt in KepThat">
@@ -158,21 +158,19 @@ function HeroSlip() {
         <dl className="space-y-2.5 text-[15px]">
           <div className="flex justify-between gap-4">
             <dt className="text-ink-soft">Kind</dt>
-            <dd className="font-semibold text-right">Business meal</dd>
+            <dd className="font-semibold text-right">Business Meals</dd>
           </div>
           <div className="flex justify-between gap-4">
-            <dt className="text-ink-soft">For</dt>
-            <dd className="font-semibold text-right">Spring rebrand kickoff</dd>
+            <dt className="text-ink-soft">Purpose</dt>
+            <dd className="font-semibold text-right">Client lunch meeting</dd>
           </div>
           <div className="flex justify-between gap-4">
-            <dt className="text-ink-soft">
-              <span className="hl text-ink">Who was there</span>
-            </dt>
-            <dd className="text-hi-deep font-medium text-right">Add names</dd>
+            <dt className="text-ink-soft">Paid with</dt>
+            <dd className="figures text-right">Visa •••• 4812</dd>
           </div>
           <div className="flex justify-between gap-4">
             <dt className="text-ink-soft">Tip</dt>
-            <dd className="figures text-right">$14.00 added</dd>
+            <dd className="figures text-right">$14.00 included</dd>
           </div>
         </dl>
         <div className="dashed-rule my-4" />
@@ -181,10 +179,10 @@ function HeroSlip() {
             <p className="text-[13px] text-muted">Line 24b · 50%</p>
             <p className="amount-wide text-[24px] text-sage-deep">$43.20</p>
           </div>
-          <span className="text-[13px] font-semibold text-hi-deep text-right leading-snug">
-            One field left,
+          <span className="text-[13px] font-semibold text-sage-deep text-right leading-snug">
+            Auto-extracted
             <br />
-            then confirm
+            Saved to report
           </span>
         </div>
       </div>

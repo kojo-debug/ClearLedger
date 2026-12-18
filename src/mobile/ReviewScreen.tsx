@@ -4,18 +4,14 @@ import {
   CATEGORY_META,
   TAX_CATEGORIES,
   sanitizeReceiptPayload,
-  type EquipmentTreatment,
   type Receipt,
   type ReceiptFormValues,
   type TaxCategory,
   type UserProfile,
-  type VehicleCostType,
 } from '../types/receipt';
 import {
   coerceEquipmentTreatment,
   defaultBusinessUsePercent,
-  equipmentTreatmentOptions,
-  getEquipmentTreatmentLabel,
   guessVehicleCostType,
 } from '../lib/taxRules';
 import { getCategoryTaxLine, getCountryDefaultDeductiblePercent } from '../lib/countryTaxRules';
@@ -83,31 +79,31 @@ export function ReviewScreen({ receipts, allReceipts, profile, homeCurrency, onC
     <div className="pb-6">
       <header className="pt-5 pb-4">
         <h1 className="text-[28px] font-extrabold tracking-tight leading-none" style={{ fontStretch: '110%' }}>
-          Check receipts
+          {queue.length === 0 ? 'All scans saved' : 'Unreadable scans'}
         </h1>
         <p className="text-[15px] text-ink-soft mt-2 leading-snug">
           {queue.length === 0
-            ? 'Nothing waiting. Confirmed receipts go into your report.'
-            : `${queue.length} waiting. Only confirmed receipts go into your report. Yellow marks what the scan couldn’t settle.`}
+            ? 'Every readable receipt you scan is automatically extracted and saved straight into your tax reports.'
+            : `${queue.length} photo${queue.length > 1 ? 's' : ''} couldn’t be read completely. Add the store or total below—all readable scans save automatically.`}
         </p>
       </header>
 
       {justConfirmed.length > 0 && (
         <p className="mb-3 text-[14px] font-semibold text-carbon" role="status">
-          {justConfirmed.length} confirmed just now
+          {justConfirmed.length} saved to report
         </p>
       )}
 
       {queue.length === 0 ? (
         <div className="slip rounded-t-2xl px-5 pt-6 text-center">
-          <p className="text-[17px] font-bold">You’re caught up</p>
-          <p className="text-[14px] text-ink-soft mt-1.5 mb-4">New scans land here for a quick look.</p>
+          <p className="text-[17px] font-bold">Zero manual review needed</p>
+          <p className="text-[14px] text-ink-soft mt-1.5 mb-4">Only blurry or unreadable receipts land here.</p>
           <button
             type="button"
             onClick={onScan}
             className="min-h-[48px] px-5 rounded-full bg-carbon text-white font-semibold text-[15px]"
           >
-            Scan a receipt
+            Scan receipts
           </button>
         </div>
       ) : (
@@ -297,66 +293,6 @@ function ReviewSlip({
             ))}
           </select>
         </QuickField>
-
-        <QuickField id={`p-${receipt.id}`} label="What it was for" flagged={flag('businessPurpose')}>
-          <input
-            id={`p-${receipt.id}`}
-            className={inputClass}
-            value={draft.businessPurpose || ''}
-            placeholder="e.g. Lunch with a client about the spring project"
-            onChange={(e) => set('businessPurpose', e.target.value)}
-          />
-        </QuickField>
-
-        {draft.category === 'Business Meals' && (
-          <QuickField id={`m-${receipt.id}`} label="Who was there" flagged={flag('mealAttendees')}>
-            <input
-              id={`m-${receipt.id}`}
-              className={inputClass}
-              value={draft.mealAttendees || ''}
-              onChange={(e) => set('mealAttendees', e.target.value)}
-            />
-          </QuickField>
-        )}
-
-        {draft.category === 'Equipment & Hardware' && (
-          <QuickField id={`e-${receipt.id}`} label="How to deduct it" flagged={flag('equipmentTreatment')}>
-            <select
-              id={`e-${receipt.id}`}
-              className={inputClass}
-              value={preview.equipmentTreatment}
-              onChange={(e) => set('equipmentTreatment', e.target.value as EquipmentTreatment)}
-            >
-              {preview.equipmentTreatment === 'none' && <option value="none">Choose one</option>}
-              {equipmentTreatmentOptions(preview.convertedAmount, country).map((t) => (
-                <option key={t} value={t}>
-                  {getEquipmentTreatmentLabel(t, country)}
-                </option>
-              ))}
-            </select>
-          </QuickField>
-        )}
-
-        {draft.category === 'Equipment & Hardware' && flag('inServiceDate') && (
-          <QuickField id={`d-${receipt.id}`} label="First used for work on" flagged={flag('inServiceDate')}>
-            <input id={`d-${receipt.id}`} type="date" className={inputClass} value={draft.inServiceDate || ''} onChange={(e) => set('inServiceDate', e.target.value)} />
-          </QuickField>
-        )}
-
-        {draft.category === 'Vehicle & Mileage' && (
-          <QuickField id={`vc-${receipt.id}`} label="Vehicle cost" flagged={flag('vehicleCostType')}>
-            <select
-              id={`vc-${receipt.id}`}
-              className={inputClass}
-              value={draft.vehicleCostType || ''}
-              onChange={(e) => set('vehicleCostType', e.target.value as VehicleCostType)}
-            >
-              {!draft.vehicleCostType && <option value="">Choose one</option>}
-              <option value="operating">Fuel, repairs, insurance</option>
-              <option value="parking_tolls">Parking or tolls</option>
-            </select>
-          </QuickField>
-        )}
       </div>
 
       {error && (
@@ -371,7 +307,7 @@ function ReviewSlip({
           onClick={onEdit}
           className="min-h-[52px] px-4 rounded-2xl border-[1.5px] border-ink/15 font-semibold text-[15px] flex items-center gap-2"
         >
-          <Pencil className="w-4 h-4" /> Edit
+          <Pencil className="w-4 h-4" /> Details
         </button>
         <button
           type="button"
@@ -381,11 +317,11 @@ function ReviewSlip({
             setError(null);
             try {
               setStamped(true);
-              await new Promise((res) => setTimeout(res, 420));
+              await new Promise((res) => setTimeout(res, 300));
               await onConfirm({ ...draft, status: 'verified' });
             } catch (err) {
               setStamped(false);
-              setError(err instanceof Error ? err.message : 'Could not confirm. Try again.');
+              setError(err instanceof Error ? err.message : 'Could not save. Try again.');
             } finally {
               setBusy(false);
             }
@@ -393,10 +329,10 @@ function ReviewSlip({
           className="flex-1 min-h-[52px] rounded-2xl bg-carbon text-white font-semibold text-[16px] flex items-center justify-center gap-2 disabled:bg-ink/10 disabled:text-ink-soft"
         >
           {blocking.length > 0 ? (
-            `${blocking.length} thing${blocking.length > 1 ? 's' : ''} to fill in`
+            'Add store & total above'
           ) : (
             <>
-              <Check className="w-5 h-5" /> Confirm
+              <Check className="w-5 h-5" /> Save to report
             </>
           )}
         </button>

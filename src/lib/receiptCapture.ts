@@ -4,6 +4,7 @@ import {
   normalizeTaxCategory,
   type OcrConfidence,
   type ReceiptFormValues,
+  type TaxCategory,
   type UserProfile,
 } from '../types/receipt';
 import {
@@ -13,43 +14,97 @@ import {
 } from './taxRules';
 import { getCountryDefaultDeductiblePercent } from './countryTaxRules';
 
-/** Shrinks photos to 1600px JPEG before upload and OCR; PDFs pass through. */
-export async function compressReceiptImage(file: File): Promise<{ base64: string; mimeType: string }> {
-  const readAsDataUrl = () =>
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error('Could not read that file.'));
-      reader.readAsDataURL(file);
-    });
+export interface CompressedReceiptImage {
+  base64: string;
+  mimeType: string;
+  thumb: string | null;
+}
 
-  const original = await readAsDataUrl();
-  if (file.type === 'application/pdf') return { base64: original, mimeType: 'application/pdf' };
-
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const maxDim = 1600;
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        const scale = maxDim / Math.max(width, height);
-        width = Math.round(width * scale);
-        height = Math.round(height * scale);
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve({ base64: original, mimeType: file.type || 'image/jpeg' });
-        return;
-      }
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve({ base64: canvas.toDataURL('image/jpeg', 0.85), mimeType: 'image/jpeg' });
-    };
-    img.onerror = () => resolve({ base64: original, mimeType: file.type || 'image/jpeg' });
-    img.src = original;
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Could not read that file.'));
+    reader.readAsDataURL(file);
   });
+}
+
+function renderScaledJpeg(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
+  maxDim: number,
+  quality: number
+): string | null {
+  let width = srcWidth;
+  let height = srcHeight;
+  if (width > maxDim || height > maxDim) {
+    const scale = maxDim / Math.max(width, height);
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(source, 0, 0, width, height);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+/**
+ * Fast client-side image compression using native ImageBitmap decoding when available.
+ * Resizes receipt photos to 1150px JPEG (0.78 quality) for rapid upload and OCR reading,
+ * plus a tiny 160px thumbnail so scanning large batches stays light on memory.
+ */
+export async function compressReceiptImage(file: File): Promise<CompressedReceiptImage> {
+  if (file.type === 'application/pdf') {
+    const base64 = await readFileAsDataUrl(file);
+    return { base64, mimeType: 'application/pdf', thumb: null };
+  }
+
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      try {
+        const base64 = renderScaledJpeg(bitmap, bitmap.width, bitmap.height, 1150, 0.78);
+        const thumb = renderScaledJpeg(bitmap, bitmap.width, bitmap.height, 160, 0.6);
+        if (base64) {
+          return { base64, mimeType: 'image/jpeg', thumb };
+        }
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fall through to Image + ObjectURL decoder
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    return await new Promise<CompressedReceiptImage>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const base64 = renderScaledJpeg(img, img.width, img.height, 1150, 0.78);
+        const thumb = renderScaledJpeg(img, img.width, img.height, 160, 0.6);
+        if (base64) {
+          resolve({ base64, mimeType: 'image/jpeg', thumb });
+        } else {
+          void readFileAsDataUrl(file)
+            .then((raw) => resolve({ base64: raw, mimeType: file.type || 'image/jpeg', thumb: null }))
+            .catch(reject);
+        }
+      };
+      img.onerror = () => {
+        void readFileAsDataUrl(file)
+          .then((raw) => resolve({ base64: raw, mimeType: file.type || 'image/jpeg', thumb: null }))
+          .catch(reject);
+      };
+      img.src = objectUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export interface ScanResult {
@@ -94,19 +149,40 @@ export async function scanReceiptImage(base64: string, mimeType: string): Promis
   return payload;
 }
 
+const fxClientCache = new Map<string, number>();
+const fxInflight = new Map<string, Promise<number | null>>();
+
 export async function fetchFxRate(from: string, to: string, date: string): Promise<number | null> {
   const clean = from.trim().toUpperCase();
   if (!clean || clean === to || clean.length !== 3) return 1;
-  try {
-    const resp = await fetch(
-      `/api/fx-rate?from=${encodeURIComponent(clean)}&to=${encodeURIComponent(to)}&date=${encodeURIComponent(date)}`
-    );
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as { rate?: number };
-    return typeof data.rate === 'number' && data.rate > 0 ? data.rate : null;
-  } catch {
-    return null;
-  }
+  const key = `${clean}:${to}:${date}`;
+  const cached = fxClientCache.get(key);
+  if (cached !== undefined) return cached;
+
+  const existing = fxInflight.get(key);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    try {
+      const resp = await fetch(
+        `/api/fx-rate?from=${encodeURIComponent(clean)}&to=${encodeURIComponent(to)}&date=${encodeURIComponent(date)}`
+      );
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as { rate?: number };
+      if (typeof data.rate === 'number' && data.rate > 0) {
+        fxClientCache.set(key, data.rate);
+        return data.rate;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      fxInflight.delete(key);
+    }
+  })();
+
+  fxInflight.set(key, promise);
+  return promise;
 }
 
 export function todayIso(): string {
@@ -145,7 +221,25 @@ export function blankReceiptForm(profile: UserProfile | null, homeCurrency: stri
   };
 }
 
-/** Turns an AI scan into a receipt that waits in the review inbox. */
+function buildSmartBusinessPurpose(
+  rawPurpose: string | undefined,
+  category: TaxCategory,
+  vendor: string,
+  lineItemsSummary: string | undefined,
+  readableVendor: boolean
+): string {
+  const trimmed = (rawPurpose || '').trim();
+  if (trimmed) return trimmed;
+  if (!readableVendor) return '';
+  const items = (lineItemsSummary || '').trim();
+  if (items) return `${category}: ${items}`.slice(0, 180);
+  return `${category} expense at ${vendor}`.slice(0, 180);
+}
+
+/**
+ * Turns an AI scan into a complete, ready-to-deduct receipt with zero manual prompts.
+ * Only genuinely unreadable/zero-amount images fall back to needs_review.
+ */
 export async function formFromScan(
   scan: ScanResult,
   profile: UserProfile | null,
@@ -153,12 +247,22 @@ export async function formFromScan(
 ): Promise<ReceiptFormValues> {
   const base = blankReceiptForm(profile, homeCurrency);
   const category = normalizeTaxCategory(scan.category);
-  const vendor = (scan.vendor || '').trim() || 'Unreadable receipt';
+  const rawVendor = (scan.vendor || '').trim();
+  const readableVendor = Boolean(rawVendor) && rawVendor.toLowerCase() !== 'unreadable receipt';
+  const vendor = readableVendor ? rawVendor : 'Unreadable receipt';
   const date = scan.date || base.date;
   const currency = (scan.currency || homeCurrency).toUpperCase();
   const amount = Number(scan.amount) || 0;
   const exchangeRate = currency === homeCurrency ? 1 : (await fetchFxRate(currency, homeCurrency, date)) ?? 1;
   const convertedAmount = amount * exchangeRate;
+
+  const isReadable = readableVendor && amount > 0;
+  const status =
+    category === 'Entertainment'
+      ? 'non_deductible'
+      : isReadable
+        ? 'verified'
+        : 'needs_review';
 
   return {
     ...base,
@@ -180,12 +284,18 @@ export async function formFromScan(
             ? Number(scan.deductiblePercent)
             : CATEGORY_META[category].defaultDeductiblePercent,
     businessUsePercent: defaultBusinessUsePercent(category, profile),
-    status: category === 'Entertainment' ? 'non_deductible' : 'needs_review',
+    status,
     paymentMethod: scan.paymentMethod || '',
     receiptNumber: scan.receiptNumber || '',
-    businessPurpose: scan.businessPurpose || '',
+    businessPurpose: buildSmartBusinessPurpose(
+      scan.businessPurpose,
+      category,
+      vendor,
+      scan.lineItemsSummary,
+      readableVendor
+    ),
     mealAttendees: scan.mealAttendees || '',
-    contractorName: scan.contractorName || (category === 'Contract Labor (1099)' ? vendor : ''),
+    contractorName: scan.contractorName || (category === 'Contract Labor (1099)' && readableVendor ? vendor : ''),
     equipmentTreatment:
       category === 'Equipment & Hardware'
         ? defaultEquipmentTreatment(convertedAmount, profile?.country)

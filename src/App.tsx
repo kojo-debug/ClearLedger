@@ -353,29 +353,14 @@ function KepThatApp() {
     async (form: ReceiptFormValues, localImageDataUrl: string | null) => {
       if (!user) return;
       const newDocRef = doc(collection(db, 'users', user.uid, 'receipts'));
-      let cloudImageUrl = '';
-      let cloudImagePath = '';
-      let cloudImageSynced = false;
       if (localImageDataUrl) {
         await saveLocalReceiptImage(newDocRef.id, localImageDataUrl);
-        try {
-          const uploaded = await uploadReceiptImageToCloud(user.uid, newDocRef.id, localImageDataUrl);
-          cloudImageUrl = uploaded.url;
-          cloudImagePath = uploaded.path;
-          cloudImageSynced = true;
-        } catch (uploadErr) {
-          // Saved on the phone; the receipt shows "Not backed up" with a retry button.
-          console.warn('Receipt photo backup failed; kept on this device:', uploadErr);
-        }
       }
       const sanitized = sanitizeReceiptPayload(
         user.uid,
         {
           ...form,
           hasLocalImage: Boolean(localImageDataUrl) || form.hasLocalImage,
-          cloudImageUrl: cloudImageUrl || form.cloudImageUrl,
-          cloudImagePath: cloudImagePath || form.cloudImagePath,
-          cloudImageSynced: cloudImageSynced || Boolean(form.cloudImageSynced),
         },
         profile?.country
       );
@@ -384,6 +369,23 @@ function KepThatApp() {
         setSelectedYear(sanitized.taxYear);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/receipts/${newDocRef.id}`);
+        return;
+      }
+
+      if (localImageDataUrl) {
+        void uploadReceiptImageToCloud(user.uid, newDocRef.id, localImageDataUrl)
+          .then((uploaded) =>
+            updateDoc(newDocRef, {
+              cloudImageUrl: uploaded.url,
+              cloudImagePath: uploaded.path,
+              cloudImageSynced: true,
+              updatedAt: serverTimestamp(),
+            })
+          )
+          .catch((uploadErr) => {
+            // Saved on device; user can retry cloud photo backup anytime from the receipt card.
+            console.warn('Background receipt photo backup failed; kept on this device:', uploadErr);
+          });
       }
     },
     [user, profile?.country]
