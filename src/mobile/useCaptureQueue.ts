@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import type { ReceiptFormValues, UserProfile } from '../types/receipt';
+import type { ReceiptFormValues, TaxCategory, UserProfile } from '../types/receipt';
 import {
   ScanQuotaError,
   ScanTimeoutError,
@@ -34,6 +34,8 @@ interface Options {
   profile: UserProfile | null;
   homeCurrency: string;
   scansLeft: number;
+  /** Stores whose groceries this person has marked as business food. */
+  foodStores: Map<string, TaxCategory>;
   preparePhoto: (imageDataUrl: string) => PreparedPhoto;
   saveReceipt: (form: ReceiptFormValues, imageDataUrl: string | null, prepared?: PreparedPhoto) => Promise<void>;
   onScanCounted: (count: number) => void;
@@ -47,14 +49,14 @@ const MAX_PARALLEL = 4;
  * the AI scanner at the same time, and lands in Check for a quick confirm. If the scan fails or
  * runs out of time, the photo is still saved so nothing is lost.
  */
-export function useCaptureQueue({ profile, homeCurrency, scansLeft, preparePhoto, saveReceipt, onScanCounted }: Options) {
+export function useCaptureQueue({ profile, homeCurrency, scansLeft, foodStores, preparePhoto, saveReceipt, onScanCounted }: Options) {
   const [items, setItems] = useState<CaptureItem[]>([]);
   const pending = useRef<Array<{ id: string; file: File }>>([]);
   const running = useRef(0);
   const scansLeftRef = useRef(scansLeft);
   scansLeftRef.current = scansLeft;
-  const optsRef = useRef({ profile, homeCurrency, preparePhoto, saveReceipt, onScanCounted });
-  optsRef.current = { profile, homeCurrency, preparePhoto, saveReceipt, onScanCounted };
+  const optsRef = useRef({ profile, homeCurrency, foodStores, preparePhoto, saveReceipt, onScanCounted });
+  optsRef.current = { profile, homeCurrency, foodStores, preparePhoto, saveReceipt, onScanCounted };
 
   const update = (id: string, patch: Partial<CaptureItem>) =>
     setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
@@ -63,6 +65,7 @@ export function useCaptureQueue({ profile, homeCurrency, scansLeft, preparePhoto
     const {
       profile: p,
       homeCurrency: cur,
+      foodStores: stores,
       preparePhoto: prepare,
       saveReceipt: save,
       onScanCounted: counted,
@@ -82,7 +85,7 @@ export function useCaptureQueue({ profile, homeCurrency, scansLeft, preparePhoto
 
       const scan = await scanReceiptImage(image.base64, image.mimeType);
       if (typeof scan.ocrScansThisMonth === 'number') counted(scan.ocrScansThisMonth);
-      const form = await formFromScan(scan, p, cur);
+      const form = await formFromScan(scan, p, cur, stores);
       await save({ ...form, hasLocalImage: true }, image.base64, prepared);
       update(id, {
         status: 'saved',

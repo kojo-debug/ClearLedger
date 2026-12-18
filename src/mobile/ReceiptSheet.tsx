@@ -28,6 +28,7 @@ import {
 } from '../lib/countryTaxRules';
 import { reviewIssues, type ReviewField } from '../lib/reviewChecks';
 import { findPotentialDuplicates } from '../lib/cpaPackage';
+import { BUSINESS_FOOD_CATEGORY, BUSINESS_FOOD_PURPOSE, isPersonalGrocery } from '../lib/groceries';
 import { fetchFxRate } from '../lib/receiptCapture';
 import { formatCurrency } from '../lib/exportReports';
 import { getLocalReceiptImage } from '../lib/localImageStore';
@@ -207,9 +208,9 @@ export function ReceiptSheet({
     }
   };
 
-  const save = async (status: ReceiptStatus) => {
+  const save = async (status: ReceiptStatus, changes: Partial<ReceiptFormValues> = {}) => {
     setError(null);
-    const final: ReceiptFormValues = { ...form, status };
+    const final: ReceiptFormValues = { ...form, ...changes, status };
     if (status === 'verified' && blocking.length > 0) {
       setError(blocking[0].message);
       return;
@@ -311,6 +312,32 @@ export function ReceiptSheet({
       }
     >
       <div className="space-y-5 pt-1">
+        {receipt && isPersonalGrocery(form) && (
+          <div className="rounded-xl bg-carbon-wash px-3.5 py-3 space-y-2.5">
+            <p className="text-[14px] leading-snug text-carbon-deep">
+              <span className="font-semibold">Saved as personal groceries.</span> Food for yourself or your home
+              isn’t deductible. If you bought it for your business, for example as a caterer or for a rental, it counts.
+            </p>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() =>
+                void save('verified', {
+                  category: BUSINESS_FOOD_CATEGORY,
+                  businessPurpose: BUSINESS_FOOD_PURPOSE,
+                  deductiblePercent: CATEGORY_META[BUSINESS_FOOD_CATEGORY].defaultDeductiblePercent,
+                  businessUsePercent: defaultBusinessUsePercent(BUSINESS_FOOD_CATEGORY, profile),
+                })
+              }
+              className="w-full min-h-[48px] rounded-xl bg-carbon hover:bg-carbon-deep text-white font-semibold text-[15px] transition-colors cursor-pointer disabled:opacity-60"
+            >
+              This was for my business
+            </button>
+            <p className="text-[12px] text-ink-soft leading-snug">
+              Future receipts from {form.vendor || 'this store'} will count as business food too. You can change any of them back.
+            </p>
+          </div>
+        )}
         {receipt && (
           <div className="flex gap-3 items-start">
             <div className="w-[76px] h-[96px] rounded-lg bg-slip border border-rule overflow-hidden shrink-0 flex items-center justify-center">

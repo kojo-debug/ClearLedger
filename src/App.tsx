@@ -57,6 +57,7 @@ import { ReceiptSheet } from './mobile/ReceiptSheet';
 import { CaptureTray } from './mobile/CaptureTray';
 import { SignInScreen } from './mobile/SignInScreen';
 import { useCaptureQueue, type PreparedPhoto } from './mobile/useCaptureQueue';
+import { businessFoodStores } from './lib/groceries';
 import { Wordmark } from './mobile/ui';
 
 // How long a scanned receipt waits for its photo backup before being saved anyway.
@@ -664,10 +665,13 @@ function KepThatApp() {
   };
 
   // ---------- Capture ----------
+  // Stores whose groceries this person has marked as business food; later receipts from them follow.
+  const foodStores = useMemo(() => businessFoodStores(allReceipts), [allReceipts]);
   const queue = useCaptureQueue({
     profile,
     homeCurrency,
     scansLeft,
+    foodStores,
     preparePhoto: prepareReceiptPhoto,
     saveReceipt: handleSaveReceipt,
     onScanCounted: (count) =>

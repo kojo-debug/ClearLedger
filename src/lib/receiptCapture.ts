@@ -13,6 +13,13 @@ import {
   guessVehicleCostType,
 } from './taxRules';
 import { getCountryDefaultDeductiblePercent } from './countryTaxRules';
+import {
+  BUSINESS_FOOD_CATEGORY,
+  BUSINESS_FOOD_PURPOSE,
+  PERSONAL_GROCERY_PURPOSE,
+  isGroceryScan,
+  storeKey,
+} from './groceries';
 
 // ---- Scan speed ----
 // Users are promised a scan in under 30 seconds. After this long the phone stops waiting for the AI,
@@ -138,6 +145,8 @@ export interface ScanResult {
   contractorName?: string;
   lineItemsSummary?: string;
   notes?: string;
+  /** True when the AI read this as a grocery run (food or household goods). */
+  isGroceryPurchase?: boolean;
   confidence?: OcrConfidence;
   ocrScansThisMonth?: number;
   /** Which AI model read the receipt and how long the server took, for troubleshooting. */
@@ -278,10 +287,17 @@ function buildSmartBusinessPurpose(
 export async function formFromScan(
   scan: ScanResult,
   profile: UserProfile | null,
-  homeCurrency: string
+  homeCurrency: string,
+  /** Stores whose groceries this person has marked as business food (see lib/groceries). */
+  foodStores: Map<string, TaxCategory> = new Map()
 ): Promise<ReceiptFormValues> {
   const base = blankReceiptForm(profile, homeCurrency);
-  const category = normalizeTaxCategory(scan.category);
+  const scannedCategory = normalizeTaxCategory(scan.category);
+  const grocery = isGroceryScan(scan, scannedCategory);
+  const knownFoodStore = grocery ? foodStores.get(storeKey(scan.vendor || '')) : undefined;
+  // Groceries are personal unless this person has said this store's food is for their business.
+  const personalGrocery = grocery && !knownFoodStore;
+  const category: TaxCategory = knownFoodStore ?? (grocery ? BUSINESS_FOOD_CATEGORY : scannedCategory);
   const rawVendor = (scan.vendor || '').trim();
   const readableVendor = Boolean(rawVendor) && rawVendor.toLowerCase() !== 'unreadable receipt';
   const vendor = readableVendor ? rawVendor : 'Unreadable receipt';
@@ -293,7 +309,7 @@ export async function formFromScan(
 
   const isReadable = readableVendor && amount > 0;
   const status =
-    category === 'Entertainment'
+    category === 'Entertainment' || (personalGrocery && isReadable)
       ? 'non_deductible'
       : isReadable
         ? 'verified'
@@ -310,8 +326,9 @@ export async function formFromScan(
     currency,
     exchangeRate,
     category,
-    deductiblePercent:
-      category === 'Entertainment'
+    deductiblePercent: grocery
+      ? CATEGORY_META[category].defaultDeductiblePercent
+      : category === 'Entertainment'
         ? getCountryDefaultDeductiblePercent('Entertainment', profile?.country)
         : category === 'Business Meals'
           ? getCountryDefaultDeductiblePercent('Business Meals', profile?.country)
@@ -322,7 +339,11 @@ export async function formFromScan(
     status,
     paymentMethod: scan.paymentMethod || '',
     receiptNumber: scan.receiptNumber || '',
-    businessPurpose: buildSmartBusinessPurpose(
+    businessPurpose: personalGrocery
+      ? PERSONAL_GROCERY_PURPOSE
+      : knownFoodStore
+        ? BUSINESS_FOOD_PURPOSE
+        : buildSmartBusinessPurpose(
       scan.businessPurpose,
       category,
       vendor,

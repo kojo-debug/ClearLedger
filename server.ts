@@ -398,13 +398,14 @@ function receiptPrompt(todayIso: string): string {
 - tipIncludedInTotal: true if amount already includes tip, false if tip was added separately.
 - currency: 3-letter ISO code (default USD for $).
 - category: Best match from: ${ALLOWED_CATEGORIES.join(', ')}.
-  (Restaurants/coffee -> Business Meals; concerts/golf/tickets -> Entertainment; Uber/Lyft/taxi/transit -> Local Rides & Transit; airfare/hotel -> Travel & Lodging; freelancers -> Contract Labor (1099); phone/internet/utilities -> Home Office & Utilities).
+  (Restaurants/coffee -> Business Meals, never a grocery store; groceries -> Supplies & Materials; concerts/golf/tickets -> Entertainment; Uber/Lyft/taxi/transit -> Local Rides & Transit; airfare/hotel -> Travel & Lodging; freelancers -> Contract Labor (1099); phone/internet/utilities -> Home Office & Utilities).
 - deductiblePercent: 0 Entertainment, 50 Business Meals, 100 standard business.
 - businessPurpose: Always infer a concise 4-10 word business purpose from vendor & items (never leave blank if readable).
 - mealAttendees: Only if printed or handwritten on receipt, else "".
 - contractorName: Payee if Contract Labor (1099), else "".
 - lineItemsSummary: Short comma-separated items (<100 chars).
 - notes: "" unless there is a special tip/refund discrepancy.
+- isGroceryPurchase: true if bought at a grocery store, supermarket or warehouse club and mostly food or household groceries. False for fuel, pharmacy, office supplies, electronics and restaurant meals.
 - confidence: high, medium, or low.`;
 }
 
@@ -429,6 +430,10 @@ const RECEIPT_RESPONSE_SCHEMA: Schema = {
     mealAttendees: { type: Type.STRING, description: 'Attendee names only if shown on receipt, else "".' },
     contractorName: { type: Type.STRING, description: 'Payee name if Contract Labor, else "".' },
     lineItemsSummary: { type: Type.STRING, description: 'Brief item summary (<100 chars).' },
+    isGroceryPurchase: {
+      type: Type.BOOLEAN,
+      description: 'True if this is a grocery store or supermarket run that is mostly food or household groceries.',
+    },
     notes: { type: Type.STRING, description: 'Empty unless special adjustment exists.' },
     confidence: { type: Type.STRING, description: 'high, medium, or low.' },
   },
@@ -1223,6 +1228,8 @@ async function startServer() {
         mealAttendees: String(parsed.mealAttendees || '').trim().slice(0, 240),
         contractorName: String(parsed.contractorName || '').trim().slice(0, 140),
         lineItemsSummary: String(parsed.lineItemsSummary || '').trim().slice(0, 400),
+        // Only passed on when the AI answered; the phone falls back to the store's name otherwise.
+        isGroceryPurchase: typeof parsed.isGroceryPurchase === 'boolean' ? parsed.isGroceryPurchase : undefined,
         notes: String(parsed.notes || '').trim().slice(0, 500),
         confidence,
         ocrScansThisMonth: nextCount,
