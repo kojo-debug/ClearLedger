@@ -23,7 +23,7 @@ interface HomeScreenProps {
   onClearSamples: () => void;
 }
 
-const MIX_COLORS = ['#059669', '#2c34c9', '#0891b2', '#d97706', '#6d28d9'];
+const MIX_COLORS = ['#059669', '#2c34c9', '#0891b2', '#d97706', '#646a8c'];
 
 export function HomeScreen({
   year,
@@ -140,10 +140,10 @@ export function HomeScreen({
             <button
               type="button"
               onClick={onOpenAnalysis}
-              className="min-h-[40px] px-3 rounded-xl bg-carbon-wash text-carbon text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-carbon-wash/80 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-3 rounded-xl bg-carbon-wash text-carbon text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-carbon-wash/80 cursor-pointer whitespace-nowrap shrink-0"
             >
               <BarChart3 className="w-4 h-4" />
-              Analysis
+              Spending
             </button>
           </div>
           <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-paper">
@@ -213,6 +213,12 @@ export function HomeScreen({
               See all
             </button>
           </div>
+          {/* What the dots mean, so they never have to be guessed. */}
+          <p className="mb-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-ink-soft" aria-hidden="true">
+            <span className="inline-flex items-center gap-1.5"><StatusMark status="verified" />Confirmed</span>
+            <span className="inline-flex items-center gap-1.5"><StatusMark status="needs_review" />To check</span>
+            <span className="inline-flex items-center gap-1.5"><StatusMark status="non_deductible" />Personal</span>
+          </p>
           <ul className="bg-slip rounded-2xl border border-rule divide-y divide-rule">
             {recent.map((r) => (
               <li key={r.id}>
@@ -223,7 +229,7 @@ export function HomeScreen({
                     <span className="block text-[13px] text-muted truncate">
                       {new Date(`${r.date}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                       <span className="ml-2">{r.category}</span>
-                      {r.isSample ? <span className="ml-2">(sample)</span> : null}
+                      {r.isSample && !onlySamples ? <span className="ml-2">(sample)</span> : null}
                     </span>
                   </span>
                   <span className="text-right">
@@ -232,6 +238,8 @@ export function HomeScreen({
                       <span className="block text-[12px] text-muted">covered by mileage</span>
                     ) : r.status === 'non_deductible' ? (
                       <span className="block text-[12px] text-muted">personal</span>
+                    ) : r.status === 'needs_review' ? (
+                      <span className="block text-[12px] text-hi-deep font-medium">to check</span>
                     ) : r.status === 'verified' && r.deductibleAmount > 0 ? (
                       <span className="block text-[12px] text-sage-deep figures">
                         {formatCurrency(r.deductibleAmount, currency)} ded.

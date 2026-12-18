@@ -57,7 +57,8 @@ function toNumText(n: number | undefined, fallback = ''): string {
 
 function numsFrom(initial: ReceiptFormValues): Record<NumKey, string> {
   return {
-    amount: initial.amount ? String(initial.amount) : '',
+    // Always shown with cents, like every other amount in the app: 2799 shows as 2799.00.
+    amount: initial.amount ? Number(initial.amount).toFixed(2) : '',
     taxAmount: toNumText(initial.taxAmount, '0'),
     tipAmount: toNumText(initial.tipAmount, '0'),
     exchangeRate: toNumText(initial.exchangeRate, '1'),
@@ -163,6 +164,7 @@ export function ReceiptSheet({
 
   const set = <K extends keyof ReceiptFormValues>(key: K, value: ReceiptFormValues[K]) =>
     setDraft((prev) => ({ ...prev, [key]: value }));
+  const amountSymbol = formatCurrency(0, draft.currency || homeCurrency).replace(/[\d.,\s]+/g, '') || '$';
   const setNum = (key: NumKey, value: string) => setNums((prev) => ({ ...prev, [key]: value }));
 
   const changeCategory = (category: TaxCategory) => {
@@ -354,14 +356,25 @@ export function ReceiptSheet({
             <FieldLabel htmlFor="rs-amount" flagged={flag('amount') ? 'Check' : false}>
               Total paid
             </FieldLabel>
-            <input
-              id="rs-amount"
-              className={`${inputClass} amount-wide text-[18px]`}
-              inputMode="decimal"
-              placeholder="0.00"
-              value={nums.amount}
-              onChange={(e) => setNum('amount', e.target.value)}
-            />
+            <div className="relative">
+              {/* The currency symbol sits in front of the number so the field reads like a price. */}
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 amount-wide text-[18px] text-muted pointer-events-none" aria-hidden="true">
+                {amountSymbol}
+              </span>
+              <input
+                id="rs-amount"
+                className={`${inputClass} amount-wide text-[18px]`}
+                style={{ paddingLeft: `calc(22px + ${amountSymbol.length}ch)` }}
+                inputMode="decimal"
+                placeholder="0.00"
+                value={nums.amount}
+                onChange={(e) => setNum('amount', e.target.value)}
+                onBlur={() => {
+                  const n = Number(nums.amount.replace(/,/g, ''));
+                  if (nums.amount.trim() && Number.isFinite(n)) setNum('amount', n.toFixed(2));
+                }}
+              />
+            </div>
           </div>
           <div>
             <FieldLabel htmlFor="rs-date" flagged={flag('date') ? 'Check' : false}>

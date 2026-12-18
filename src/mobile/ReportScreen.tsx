@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  BarChart3,
-  Calendar,
   ChevronRight,
   Download,
   FileSpreadsheet,
@@ -31,7 +29,7 @@ import { buildCpaPackageData, KEPTHAT_DISCLAIMER, shareOrDownloadCpaPackage } fr
 import { applyVehicleMethod } from '../lib/taxRules';
 import { planAllows, requiredPlanFor, type PaidFeature } from '../lib/pricingPlans';
 import { ExpenseAnalysisPanel } from './ExpenseAnalysisPanel';
-import { BigMoney, Segmented } from './ui';
+import { BigMoney, SampleNotice, Segmented } from './ui';
 
 export type ReportSubView = 'summary' | 'analysis';
 
@@ -94,6 +92,10 @@ export function ReportScreen({
 
   const activeMonth = exportScope === 'monthly' ? selectedMonth : null;
   const periodLabel = formatExportPeriodLabel(year, activeMonth);
+  // Shown on screen: "2026" or "May 2026", never "2026 (Full year)".
+  const shortLabel = activeMonth ? periodLabel : String(year);
+  // Sample receipts never go into reports, so say so instead of showing an unexplained $0.
+  const onlySamples = receipts.length > 0 && receipts.every((r) => r.isSample);
 
   const monthCounts = useMemo(() => {
     const counts = new Array<number>(12).fill(0);
@@ -138,9 +140,9 @@ export function ReportScreen({
     try {
       const result = await shareOrDownloadCpaPackage(pkg);
       if (result.method === 'downloaded') {
-        setNotice(`Saved ${periodLabel} pack to downloads with ${result.embeddedImages} receipt photos. Attach it to an email to your accountant.`);
+        setNotice(`Saved ${shortLabel} pack to downloads with ${result.embeddedImages} receipt photos. Attach it to an email to your accountant.`);
       } else if (result.method === 'shared') {
-        setNotice(`Sent ${periodLabel} pack with ${result.embeddedImages} receipt photos.`);
+        setNotice(`Sent ${shortLabel} pack with ${result.embeddedImages} receipt photos.`);
       }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Could not build the file. Try again.');
@@ -160,8 +162,8 @@ export function ReportScreen({
   }> = [
     {
       key: 'html-report',
-      title: activeMonth ? `Monthly tax report (${MONTH_NAMES[activeMonth - 1]})` : `Yearly tax report (${year})`,
-      detail: `Formatted ${periodLabel} summary & ${countryCfg.formShortName} lines (HTML)`,
+      title: `Tax report for ${shortLabel}`,
+      detail: 'Ready to print or email',
       icon: FileText,
       accentClass: 'bg-sage-wash text-sage-deep',
       run: () => {
@@ -169,24 +171,24 @@ export function ReportScreen({
           month: activeMonth,
           country,
         });
-        setNotice(`Downloaded ${periodLabel} report.`);
+        setNotice(`Downloaded ${shortLabel} report.`);
       },
     },
     {
       key: 'ledger',
       title: 'Receipt spreadsheet',
-      detail: `Confirmed ${periodLabel} receipts, one row each (CSV)`,
+      detail: 'One row per receipt, for Excel',
       icon: FileSpreadsheet,
       accentClass: 'bg-carbon-wash text-carbon',
       run: () => {
         exportDetailedReceiptsCsv(vehicle.receipts, year, taxRate, { month: activeMonth, country });
-        setNotice(`Downloaded ${periodLabel} receipt CSV.`);
+        setNotice(`Downloaded ${shortLabel} receipt CSV.`);
       },
     },
     {
       key: 'lines',
       title: `${countryCfg.formShortName} line totals`,
-      detail: `One row per tax line for ${periodLabel} (CSV)`,
+      detail: 'One row per tax line, for Excel',
       icon: FileSpreadsheet,
       accentClass: 'bg-teal-wash text-teal',
       run: () => {
@@ -194,17 +196,15 @@ export function ReportScreen({
           month: activeMonth,
           country,
         });
-        setNotice(`Downloaded ${periodLabel} tax line CSV.`);
+        setNotice(`Downloaded ${shortLabel} tax line CSV.`);
       },
     },
     {
       key: 'months',
-      title: activeMonth ? `${MONTH_NAMES[activeMonth - 1]} totals (CSV)` : 'Month-by-month rollup (CSV)',
-      detail: activeMonth
-        ? `Gross and deductible totals for ${periodLabel}`
-        : `All 12 months side by side for ${year}`,
+      title: activeMonth ? `${MONTH_NAMES[activeMonth - 1]} totals` : 'Month by month totals',
+      detail: activeMonth ? 'Spent and deductible, for Excel' : 'All 12 months side by side, for Excel',
       icon: FileSpreadsheet,
-      accentClass: 'bg-plum-wash text-plum',
+      accentClass: 'bg-sage-wash text-sage-deep',
       run: () => {
         exportMonthlySummaryCsv(
           receipts,
@@ -213,13 +213,13 @@ export function ReportScreen({
           year,
           { month: activeMonth }
         );
-        setNotice(`Downloaded ${periodLabel} monthly summary CSV.`);
+        setNotice(`Downloaded ${shortLabel} monthly summary CSV.`);
       },
     },
     {
       key: 'json',
-      title: 'Full cloud archive',
-      detail: `${periodLabel} receipts and distance log for backup (JSON)`,
+      title: 'Full backup',
+      detail: 'Every receipt and trip, to keep',
       icon: Download,
       accentClass: 'bg-slate-100 text-ink-soft',
       feature: 'json_backup',
@@ -229,6 +229,51 @@ export function ReportScreen({
 
   const canSend = planAllows(planTier, 'cpa_package');
 
+  const periodControl = (
+    <div className="space-y-2 no-print" aria-label="Report period" role="group">
+      <Segmented<ExportScope>
+        name="Period"
+        value={exportScope}
+        onChange={setExportScope}
+        options={[
+          { value: 'yearly', label: `All of ${year}` },
+          { value: 'monthly', label: 'One month' },
+        ]}
+      />
+      {exportScope === 'monthly' && (
+        <div className="grid grid-cols-6 gap-1.5 pt-0.5" role="group" aria-label="Choose month">
+          {SHORT_MONTHS.map((short, idx) => {
+            const m = idx + 1;
+            const active = m === selectedMonth;
+            const count = monthCounts[idx];
+            return (
+              <button
+                key={short}
+                type="button"
+                onClick={() => setSelectedMonth(m)}
+                aria-pressed={active}
+                className={`min-h-[44px] rounded-xl text-[12px] font-semibold flex flex-col items-center justify-center transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-carbon text-white'
+                    : count > 0
+                      ? 'bg-carbon-wash/60 text-ink hover:bg-carbon-wash'
+                      : 'bg-paper text-muted hover:text-ink'
+                }`}
+              >
+                <span>{short}</span>
+                {count > 0 && (
+                  <span className={`text-[10px] figures leading-none mt-0.5 ${active ? 'text-white/85' : 'text-carbon'}`}>
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="pb-8">
       <header className="pt-5 pb-3 flex items-center justify-between gap-3">
@@ -237,7 +282,7 @@ export function ReportScreen({
             {activeMonth ? periodLabel : `${year} report`}
           </h1>
           <p className="text-[13px] text-muted mt-1.5">
-            {countryCfg.name} · {countryCfg.formShortName}
+            For your {countryCfg.formShortName} ({countryCfg.name})
           </p>
         </div>
         {years && years.length > 1 && onChangeYear && (
@@ -245,7 +290,7 @@ export function ReportScreen({
             aria-label="Tax year"
             value={year}
             onChange={(e) => onChangeYear(Number(e.target.value))}
-            className="min-h-[40px] px-3 rounded-full bg-slip border border-rule text-[15px] font-semibold figures"
+            className="min-h-[44px] px-3 rounded-full bg-slip border border-rule text-[15px] font-semibold figures"
           >
             {years.map((y) => (
               <option key={y} value={y}>
@@ -256,71 +301,28 @@ export function ReportScreen({
         )}
       </header>
 
-      {/* Report vs. Analysis Switcher */}
+      {/* Summary vs. spending. One light switch; the period choice sits with what it changes. */}
       <div className="mb-3 no-print">
         <Segmented<ReportSubView>
           name="Report view"
           value={subView}
           onChange={changeSubView}
           options={[
-            { value: 'summary', label: 'Summary & Export' },
-            { value: 'analysis', label: 'Expense Analysis' },
+            { value: 'summary', label: 'Summary' },
+            { value: 'analysis', label: 'Spending' },
           ]}
         />
       </div>
 
-      {/* Period Selector (shared by both Summary/Downloads and Analysis) */}
-      <section className="bg-slip rounded-2xl border border-rule p-3.5 space-y-3 no-print" aria-label="Report period">
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-soft">
-            <Calendar className="w-4 h-4 text-carbon" />
-            Report period
-          </span>
-          <span className="text-[12px] text-sage-deep font-semibold figures">
-            {activeMonth ? `${confirmedCount} confirmed in ${MONTH_NAMES[activeMonth - 1]}` : `${confirmedCount} confirmed in ${year}`}
-          </span>
-        </div>
-        <Segmented<ExportScope>
-          name="Export period"
-          value={exportScope}
-          onChange={setExportScope}
-          options={[
-            { value: 'yearly', label: `Yearly (${year})` },
-            { value: 'monthly', label: 'Monthly' },
-          ]}
-        />
-        {exportScope === 'monthly' && (
-          <div className="grid grid-cols-6 gap-1.5 pt-0.5" role="group" aria-label="Choose month">
-            {SHORT_MONTHS.map((short, idx) => {
-              const m = idx + 1;
-              const active = m === selectedMonth;
-              const count = monthCounts[idx];
-              return (
-                <button
-                  key={short}
-                  type="button"
-                  onClick={() => setSelectedMonth(m)}
-                  aria-pressed={active}
-                  className={`min-h-[40px] rounded-xl text-[12px] font-semibold flex flex-col items-center justify-center transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-carbon text-white'
-                      : count > 0
-                        ? 'bg-carbon-wash/60 text-ink hover:bg-carbon-wash'
-                        : 'bg-paper text-muted hover:text-ink'
-                  }`}
-                >
-                  <span>{short}</span>
-                  {count > 0 && (
-                    <span className={`text-[10px] figures leading-none mt-0.5 ${active ? 'text-white/85' : 'text-carbon'}`}>
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </section>
+      {onlySamples && (
+        <SampleNotice>
+          {subView === 'analysis'
+            ? 'Showing your sample receipts. Your real spending shows here once you confirm your own receipts.'
+            : 'Sample receipts never go into reports, so these totals start at $0. Confirm your own receipts to fill them in.'}
+        </SampleNotice>
+      )}
+
+      {subView === 'analysis' && <div className="mt-3">{periodControl}</div>}
 
       {subView === 'analysis' ? (
         <ExpenseAnalysisPanel
@@ -345,7 +347,7 @@ export function ReportScreen({
         <>
           <section className="slip rounded-t-2xl px-5 pt-5 mt-3" aria-labelledby="report-total">
             <p id="report-total" className="text-[14px] font-semibold text-ink-soft">
-              {countryCfg.formShortName} deductions · {periodLabel}
+              {countryCfg.formShortName} deductions in {shortLabel}
             </p>
             <p className="mt-1 text-[clamp(38px,12vw,52px)]">
               <BigMoney value={pkg.totalConfirmedDeductible} currency={currency} />
@@ -393,8 +395,8 @@ export function ReportScreen({
             </div>
             <p className="text-[13px] text-muted mt-2 leading-snug no-print">
               {canSend
-                ? `One ${periodLabel} file with ${countryCfg.formShortName} line totals, ${pkg.openQuestions.length} open question${pkg.openQuestions.length === 1 ? '' : 's'} and every receipt photo.`
-                : `CPA bundle with embedded photos is included with ${requiredPlanFor('cpa_package').name}. Or download your ${periodLabel} report & CSVs below.`}
+                ? `One file for ${shortLabel} with your ${countryCfg.formShortName} line totals, ${pkg.openQuestions.length} open question${pkg.openQuestions.length === 1 ? '' : 's'} and every receipt photo.`
+                : `Sending one file with every photo comes with ${requiredPlanFor('cpa_package').name}. You can still download the ${shortLabel} report below.`}
             </p>
             {notice && (
               <p role="status" className="mt-2 text-[14px] font-semibold text-sage-deep">
@@ -404,19 +406,10 @@ export function ReportScreen({
           </section>
 
           <section className="mt-7 no-print" aria-labelledby="files-heading">
-            <div className="flex items-baseline justify-between gap-2 mb-2">
-              <h2 id="files-heading" className="text-[17px] font-bold">
-                Download {activeMonth ? 'monthly' : 'yearly'} reports ({periodLabel})
-              </h2>
-              <button
-                type="button"
-                onClick={() => changeSubView('analysis')}
-                className="min-h-[40px] text-[13px] font-semibold text-carbon inline-flex items-center gap-1 cursor-pointer"
-              >
-                <BarChart3 className="w-4 h-4" />
-                Analyze
-              </button>
-            </div>
+            <h2 id="files-heading" className="text-[17px] font-bold mb-2">
+              Reports to download
+            </h2>
+            <div className="mb-3">{periodControl}</div>
             <ul className="bg-slip rounded-2xl border border-rule divide-y divide-rule">
               {files.map((f) => {
                 const locked = f.feature ? !planAllows(planTier, f.feature) : false;
@@ -433,7 +426,7 @@ export function ReportScreen({
                       </span>
                       <span className="flex-1 min-w-0">
                         <span className="block text-[15px] font-semibold text-ink truncate">{f.title}</span>
-                        <span className="block text-[13px] text-muted truncate">
+                        <span className="block text-[13px] text-muted leading-snug">
                           {locked && f.feature ? `${requiredPlanFor(f.feature).name} plan` : f.detail}
                         </span>
                       </span>
@@ -460,7 +453,7 @@ export function ReportScreen({
             </div>
             {lines.length === 0 ? (
               <p className="text-[15px] text-ink-soft">
-                Confirmed receipts for {periodLabel} show up here, grouped the way your accountant files them.
+                Confirmed receipts for {shortLabel} show up here, grouped the way your accountant files them.
               </p>
             ) : (
               <table className="w-full text-[15px]">

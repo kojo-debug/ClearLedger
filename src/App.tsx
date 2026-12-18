@@ -794,7 +794,7 @@ function KepThatApp() {
                 <button
                   type="button"
                   onClick={() => goTab('more')}
-                  className="min-h-[40px] px-3.5 rounded-full bg-slip border border-rule text-[15px] font-semibold figures"
+                  className="min-h-[44px] px-3.5 rounded-full bg-slip border border-rule text-[15px] font-semibold figures"
                   aria-label={`Tax year ${selectedYear}. Change year`}
                 >
                   {selectedYear}

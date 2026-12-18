@@ -86,8 +86,9 @@ export function CaptureTray({ open, items, currency, scansLeft, onTakeAnother, o
                   </span>
                 ) : it.status === 'saved' ? (
                   <span className="block">
-                    <span className="flex items-center gap-1 font-semibold truncate">
-                      <Check className="w-3.5 h-3.5 text-carbon shrink-0" /> {it.vendor}
+                    <span className="flex items-center gap-1 font-semibold min-w-0">
+                      <Check className="w-3.5 h-3.5 text-carbon shrink-0" />
+                      <span className="truncate min-w-0">{it.vendor}</span>
                     </span>
                     <span className="figures text-ink-soft">{formatCurrency(it.amount ?? 0, currency)}</span>
                   </span>

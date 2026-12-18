@@ -254,7 +254,7 @@ export function buildExpenseAnalysis(params: {
     insights.push({
       id: 'pending-savings',
       tone: 'review',
-      title: `${formatCurrency(pendingSavings, currency)} in tax savings waiting for review`,
+      title: `${formatCurrency(pendingSavings, currency)} more in tax savings to check`,
       detail: `${pending.length} unconfirmed receipt${pending.length === 1 ? '' : 's'} (${formatCurrency(pendingDeductible, currency)} deductible) won’t count toward your ${cfg.formShortName} report until confirmed.`,
       action: 'review',
       actionLabel: 'Check receipts',
@@ -311,7 +311,7 @@ export function buildExpenseAnalysis(params: {
     insights.push({
       id: 'country-meals-rule',
       tone: 'info',
-      title: `IRS Business Meals deducted at ${cfg.mealsDeductiblePercent}%`,
+      title: `Business meals count at ${cfg.mealsDeductiblePercent}%`,
       detail: cfg.mealsNote,
       action: 'settings',
       actionLabel: 'Tax settings',
@@ -338,9 +338,9 @@ export function buildExpenseAnalysis(params: {
       id: 'duplicate-check',
       tone: 'alert',
       title: `${duplicatePairs} possible duplicate receipt${duplicatePairs === 1 ? '' : 's'} spotted`,
-      detail: 'Matching vendor, date, or receipt number found. Check duplicates so totals are not double-counted.',
+      detail: 'Two receipts share a store, date or receipt number. Check them so nothing is counted twice.',
       action: 'review',
-      actionLabel: 'Check inbox',
+      actionLabel: 'Check receipts',
     });
   }
 

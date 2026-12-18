@@ -187,7 +187,7 @@ export function Segmented<T extends string>({
   name: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={name} className="grid gap-1 p-1 rounded-xl bg-slip border-[1.5px] border-rule" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
+    <div role="radiogroup" aria-label={name} className="grid gap-1 p-1 rounded-xl bg-rule/60" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
       {options.map((opt) => {
         const active = opt.value === value;
         return (
@@ -197,8 +197,8 @@ export function Segmented<T extends string>({
             role="radio"
             aria-checked={active}
             onClick={() => onChange(opt.value)}
-            className={`min-h-[42px] px-2 rounded-lg text-[14px] font-semibold leading-tight ${
-              active ? 'bg-ink text-white' : 'text-ink-soft active:bg-carbon-wash'
+            className={`min-h-[44px] px-2 rounded-lg text-[14px] font-semibold leading-tight transition-colors ${
+              active ? 'bg-slip text-ink shadow-[0_1px_2px_rgba(20,24,48,0.12)]' : 'text-ink-soft hover:text-ink active:bg-slip/60'
             }`}
           >
             {opt.label}
@@ -212,13 +212,14 @@ export function Segmented<T extends string>({
 export function Wordmark({ className = '' }: { className?: string }) {
   return (
     <span className={`inline-flex items-center gap-2.5 font-extrabold tracking-tight text-[20px] ${className}`} style={{ fontStretch: '112%' }}>
-      <img
-        src="/assets/aistudio/Gemini_Generated_Image_b3dcb8a04d01ee04_589eb85f.jpeg"
-        alt=""
-        aria-hidden="true"
-        className="w-9 h-9 rounded-[10px] object-cover shrink-0 shadow-xs"
-      />
+      {/* The mark alone: the name is already written beside it. */}
+      <img src="/icon.svg" alt="" aria-hidden="true" width={36} height={36} className="w-9 h-9 rounded-[10px] shrink-0" />
       KepThat
     </span>
   );
+}
+
+/** Explains that sample receipts are only a preview and never go into reports. */
+export function SampleNotice({ children }: { children: ReactNode }) {
+  return <p className="mt-3 rounded-xl bg-carbon-wash text-carbon-deep px-3.5 py-2.5 text-[14px] leading-snug font-medium">{children}</p>;
 }

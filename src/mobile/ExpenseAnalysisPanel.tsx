@@ -1,13 +1,5 @@
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import {
-  AlertTriangle,
-  ArrowRight,
-  Compass,
-  Lightbulb,
-  PiggyBank,
-  Store,
-  TrendingUp,
-} from 'lucide-react';
+import { AlertTriangle, ArrowRight, Lightbulb, PiggyBank } from 'lucide-react';
 import type { MileageLogEntry, MonthlySummary, Receipt, UserProfile } from '../types/receipt';
 import { buildExpenseAnalysis } from '../lib/expenseAnalysis';
 import { formatCurrency } from '../lib/exportReports';
@@ -26,7 +18,8 @@ interface ExpenseAnalysisPanelProps {
   onOpenSettings?: () => void;
 }
 
-const CHART_PALETTE = ['#059669', '#2c34c9', '#0891b2', '#d97706', '#6d28d9', '#e11d48'];
+// The app's own colours only: emerald, carbon blue, teal, amber, slate. No purple or pink.
+const CHART_PALETTE = ['#059669', '#2c34c9', '#0891b2', '#d97706', '#646a8c', '#047857'];
 
 export function ExpenseAnalysisPanel({
   year,
@@ -52,6 +45,10 @@ export function ExpenseAnalysisPanel({
     .slice(6)
     .reduce((sum, c) => sum + c.deductibleAmount, 0);
 
+  // Round steps for the money scale ($0, $1k, $2k, $3k), never odd ones like $1.7k.
+  const chartMax = Math.max(0, ...analysis.monthlySeries.map((m) => m.grossAmount));
+  const chartTicks = niceTicks(chartMax);
+
   const hasData =
     analysis.grossTotal > 0 ||
     analysis.pendingCount > 0 ||
@@ -60,9 +57,9 @@ export function ExpenseAnalysisPanel({
   if (!hasData) {
     return (
       <div className="mt-4 slip rounded-t-2xl px-5 pt-6 text-center space-y-2">
-        <p className="text-[17px] font-bold text-ink">No expenses to analyze for {analysis.periodLabel} yet</p>
+        <p className="text-[17px] font-bold text-ink">Nothing spent in {analysis.periodLabel} yet</p>
         <p className="text-[14px] text-ink-soft max-w-[36ch] mx-auto leading-relaxed">
-          Scan and confirm receipts (or log a business trip) to unlock monthly cashflow trends, category breakdowns, and {countryCfg.name} tax insights.
+          Confirm a receipt or log a business trip and you’ll see where your money went, month by month.
         </p>
       </div>
     );
@@ -70,76 +67,41 @@ export function ExpenseAnalysisPanel({
 
   return (
     <div className="mt-4 space-y-5">
-      {analysis.isSamplePreview && (
-        <p className="rounded-xl bg-carbon-wash text-carbon-deep px-3.5 py-2.5 text-[13px] font-medium">
-          Previewing analysis with sample receipts. Add and confirm your own receipts to analyze real totals.
-        </p>
-      )}
-
-      {/* 1. Primary Analysis KPI Strip */}
-      <section aria-label="Tax efficiency and savings metrics" className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="rounded-2xl bg-sage-wash border border-emerald-200 p-3.5">
-          <div className="flex items-center justify-between gap-1 text-[12px] font-semibold text-sage-ink">
-            <span>Est. Tax Shield</span>
-            <PiggyBank className="w-4 h-4 text-sage shrink-0" />
+      {/* The headline numbers, written as plain sentences on a receipt slip like Home. */}
+      <section aria-label="Spending summary" className="slip rounded-t-2xl px-5 pt-5">
+        <dl className="space-y-3 text-[15px]">
+          <div className="flex items-baseline justify-between gap-3">
+            <dt className="text-ink-soft">Tax you could save</dt>
+            <dd className="amount-wide text-[20px] text-sage-deep">{formatCurrency(analysis.estimatedTaxSavings, analysis.currency)}</dd>
           </div>
-          <p className="mt-1.5 amount-wide text-[20px] text-sage-deep truncate">
-            {formatCurrency(analysis.estimatedTaxSavings, analysis.currency)}
-          </p>
-          <p className="text-[11px] text-sage-ink/80 mt-0.5 figures">
-            Modeled at {analysis.taxRatePercent}% ({countryCfg.formShortName})
-          </p>
-        </div>
-
-        <div className="rounded-2xl bg-slip border border-rule p-3.5">
-          <div className="flex items-center justify-between gap-1 text-[12px] font-semibold text-ink-soft">
-            <span>Deductible Rate</span>
-            <TrendingUp className="w-4 h-4 text-carbon shrink-0" />
+          <div className="flex items-baseline justify-between gap-3">
+            <dt className="text-ink-soft">You can deduct</dt>
+            <dd className="text-right">
+              <span className="amount-wide text-[17px] text-ink">{Math.round(analysis.deductionEfficiencyPercent)}%</span>
+              <span className="block text-[13px] text-muted figures">
+                {formatCurrency(analysis.deductibleTotal, analysis.currency)} of {formatCurrency(analysis.grossTotal, analysis.currency)} spent
+              </span>
+            </dd>
           </div>
-          <p className="mt-1.5 amount-wide text-[20px] text-ink figures">
-            {analysis.deductionEfficiencyPercent.toFixed(1)}%
-          </p>
-          <p className="text-[11px] text-muted mt-0.5 figures truncate">
-            {formatCurrency(analysis.deductibleTotal, analysis.currency)} of{' '}
-            {formatCurrency(analysis.grossTotal, analysis.currency)}
-          </p>
-        </div>
-
-        <div className="rounded-2xl bg-slip border border-rule p-3.5">
-          <div className="flex items-center justify-between gap-1 text-[12px] font-semibold text-ink-soft">
-            <span>Avg. Receipt</span>
-            <Compass className="w-4 h-4 text-teal shrink-0" />
+          <div className="flex items-baseline justify-between gap-3">
+            <dt className="text-ink-soft">Average receipt</dt>
+            <dd className="text-right">
+              <span className="amount-wide text-[17px] text-ink">{formatCurrency(analysis.averageReceipt, analysis.currency)}</span>
+              <span className="block text-[13px] text-muted figures">
+                {analysis.confirmedCount} confirmed{analysis.nonDeductibleCount > 0 ? `, ${analysis.nonDeductibleCount} personal` : ''}
+              </span>
+            </dd>
           </div>
-          <p className="mt-1.5 amount-wide text-[20px] text-ink truncate">
-            {formatCurrency(analysis.averageReceipt, analysis.currency)}
-          </p>
-          <p className="text-[11px] text-muted mt-0.5 figures">
-            {analysis.confirmedCount} confirmed · {analysis.nonDeductibleCount} personal
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onOpenReview}
-          className={`rounded-2xl p-3.5 text-left border transition-colors cursor-pointer ${
-            analysis.pendingCount > 0
-              ? 'bg-hi/35 border-amber-300 hover:bg-hi/50'
-              : 'bg-slip border-rule hover:bg-carbon-wash/30'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1 text-[12px] font-semibold text-ink-soft">
-            <span>Waiting Savings</span>
-            <ArrowRight className="w-3.5 h-3.5 text-ink-soft shrink-0" />
-          </div>
-          <p className="mt-1.5 amount-wide text-[20px] text-ink truncate">
-            {formatCurrency(analysis.pendingSavings, analysis.currency)}
-          </p>
-          <p className="text-[11px] text-ink-soft mt-0.5 figures">
-            {analysis.pendingCount > 0
-              ? `${analysis.pendingCount} in Check inbox`
-              : 'Inbox clear'}
-          </p>
-        </button>
+        </dl>
+        <p className="text-[12px] text-muted mt-3 figures">Tax saved is an estimate at your {analysis.taxRatePercent}% rate.</p>
+        {analysis.pendingCount > 0 && (
+          <button type="button" onClick={onOpenReview} className="mt-3 min-h-[44px] w-full text-left text-[14px] leading-snug cursor-pointer">
+            <span className="hl font-semibold">
+              {analysis.pendingCount} receipt{analysis.pendingCount === 1 ? '' : 's'} to check could save {formatCurrency(analysis.pendingSavings, analysis.currency)} more.
+            </span>{' '}
+            <span className="text-carbon font-semibold">Check {analysis.pendingCount === 1 ? 'it' : 'them'}</span>
+          </button>
+        )}
       </section>
 
       {/* 2. Monthly Trend Chart */}
@@ -147,24 +109,14 @@ export function ExpenseAnalysisPanel({
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h2 id="analysis-trend-heading" className="text-[16px] font-bold text-ink">
-              {year} Monthly Spend &amp; Deductions
+              Spending by month
             </h2>
-            <p className="text-[12px] text-muted mt-0.5">
+            <p className="text-[13px] text-muted mt-0.5">
               {analysis.peakMonth
-                ? `Peak: ${analysis.peakMonth.label} (${formatCurrency(analysis.peakMonth.deductibleAmount, analysis.currency)} deductible) · Avg ${formatCurrency(analysis.monthlyAverageDeductible, analysis.currency)}/active mo`
-                : 'Confirmed deductible vs. non-deductible by month'}
+                ? `Your biggest month was ${analysis.peakMonth.label}, with ${formatCurrency(analysis.peakMonth.deductibleAmount, analysis.currency)} you can deduct.`
+                : 'What you can and can’t deduct, month by month.'}
             </p>
           </div>
-          {analysis.latestMonthChangePercent !== null && (
-            <span
-              className={`text-[12px] font-semibold figures ${
-                analysis.latestMonthChangePercent >= 0 ? 'text-sage-deep' : 'text-carbon'
-              }`}
-            >
-              {analysis.latestMonthChangePercent >= 0 ? '+' : ''}
-              {analysis.latestMonthChangePercent}% vs prior active mo
-            </span>
-          )}
         </div>
 
         <div className="flex items-center gap-4 text-[12px] text-ink-soft">
@@ -173,16 +125,16 @@ export function ExpenseAnalysisPanel({
             Deductible
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-xs bg-indigo-200 inline-block" aria-hidden="true" />
-            Non-deductible
+            <span className="w-2.5 h-2.5 rounded-xs bg-slate-300 inline-block" aria-hidden="true" />
+            Not deductible
           </span>
           {selectedMonth !== null && onSelectMonth && (
             <button
               type="button"
               onClick={() => onSelectMonth(null)}
-              className="ml-auto text-carbon font-semibold underline underline-offset-2 cursor-pointer"
+              className="ml-auto min-h-[44px] text-carbon font-semibold underline underline-offset-2 cursor-pointer"
             >
-              Show full year
+              Show all of {year}
             </button>
           )}
         </div>
@@ -204,16 +156,19 @@ export function ExpenseAnalysisPanel({
                 dataKey="shortLabel"
                 axisLine={false}
                 tickLine={false}
-                tick={{ fill: '#646a8c', fontSize: 11 }}
+                tick={{ fill: '#646a8c', fontSize: 10 }}
+                interval={0}
               />
               <YAxis
                 axisLine={false}
                 tickLine={false}
                 tick={{ fill: '#646a8c', fontSize: 10 }}
+                ticks={chartTicks}
+                domain={[0, chartTicks[chartTicks.length - 1]]}
                 tickFormatter={(v: number) => {
                   const sym = formatCurrency(0, analysis.currency).replace(/[\d.,\s]+$/, '').replace(/[\d.,\s]+/, '');
                   if (v === 0) return `${sym}0`;
-                  return v >= 1000 ? `${sym}${(v / 1000).toFixed(0)}k` : `${sym}${v}`;
+                  return v >= 1000 ? `${sym}${Number((v / 1000).toFixed(1))}k` : `${sym}${Math.round(v)}`;
                 }}
               />
               <Tooltip
@@ -227,10 +182,10 @@ export function ExpenseAnalysisPanel({
                         {item.label} · {item.receiptCount} receipt{item.receiptCount === 1 ? '' : 's'}
                       </p>
                       <p className="figures text-emerald-300">
-                        Deductible: {formatCurrency(item.deductibleAmount, analysis.currency)}
+                        You can deduct {formatCurrency(item.deductibleAmount, analysis.currency)}
                       </p>
                       <p className="figures text-slate-300">
-                        Gross: {formatCurrency(item.grossAmount, analysis.currency)}
+                        Spent {formatCurrency(item.grossAmount, analysis.currency)}
                       </p>
                     </div>
                   );
@@ -249,7 +204,7 @@ export function ExpenseAnalysisPanel({
                 {analysis.monthlySeries.map((entry) => (
                   <Cell
                     key={`nd-${entry.month}`}
-                    fill="#c7d2fe"
+                    fill="#c2c6d8"
                     fillOpacity={selectedMonth !== null && selectedMonth !== entry.month ? 0.28 : 1}
                   />
                 ))}
@@ -264,9 +219,8 @@ export function ExpenseAnalysisPanel({
         <section className="rounded-2xl bg-slip border border-rule p-4 space-y-3" aria-labelledby="analysis-mix-heading">
           <div className="flex items-baseline justify-between gap-2">
             <h2 id="analysis-mix-heading" className="text-[16px] font-bold text-ink">
-              Category Mix ({analysis.periodLabel})
+              Where your deductions went
             </h2>
-            <span className="text-[12px] text-muted">{countryCfg.formShortName}</span>
           </div>
 
           {topCategories.length === 0 ? (
@@ -304,7 +258,7 @@ export function ExpenseAnalysisPanel({
                       <div className="min-w-0 flex-1">
                         <p className="text-[14px] font-semibold text-ink truncate">{c.category}</p>
                         <p className="text-[12px] text-muted truncate">
-                          {c.taxLineCode} · {c.receiptCount} {c.receiptCount === 1 ? 'entry' : 'entries'}
+                          {c.taxLineCode.replace(/^.*·\s*/, '')}, {c.receiptCount} {c.receiptCount === 1 ? 'item' : 'items'}
                         </p>
                       </div>
                       <div className="text-right shrink-0">
@@ -323,11 +277,9 @@ export function ExpenseAnalysisPanel({
 
         <section className="rounded-2xl bg-slip border border-rule p-4 space-y-3" aria-labelledby="analysis-vendors-heading">
           <div className="flex items-baseline justify-between gap-2">
-            <h2 id="analysis-vendors-heading" className="text-[16px] font-bold text-ink inline-flex items-center gap-2">
-              <Store className="w-4 h-4 text-carbon" />
-              Top Vendors
+            <h2 id="analysis-vendors-heading" className="text-[16px] font-bold text-ink">
+              Who you paid most
             </h2>
-            <span className="text-[12px] text-muted">{analysis.periodLabel}</span>
           </div>
 
           {analysis.topVendors.length === 0 ? (
@@ -351,8 +303,7 @@ export function ExpenseAnalysisPanel({
                     />
                   </div>
                   <p className="text-[12px] text-muted figures">
-                    {v.receiptCount} receipt{v.receiptCount === 1 ? '' : 's'} · {v.shareOfGross.toFixed(0)}% of spend ·{' '}
-                    {formatCurrency(v.deductibleAmount, analysis.currency)} deductible
+                    {v.receiptCount} receipt{v.receiptCount === 1 ? '' : 's'}, {v.shareOfGross.toFixed(0)}% of your spending
                   </p>
                 </li>
               ))}
@@ -365,9 +316,8 @@ export function ExpenseAnalysisPanel({
       <section className="space-y-2.5" aria-labelledby="analysis-insights-heading">
         <div className="flex items-baseline justify-between gap-2">
           <h2 id="analysis-insights-heading" className="text-[16px] font-bold text-ink">
-            IRS Schedule C Tax Insights
+            Worth checking
           </h2>
-          <span className="text-[12px] text-muted">{countryCfg.formShortName}</span>
         </div>
 
         {analysis.insights.length === 0 ? (
@@ -416,7 +366,7 @@ export function ExpenseAnalysisPanel({
                       <button
                         type="button"
                         onClick={runAction}
-                        className="mt-2 inline-flex items-center gap-1 min-h-[36px] text-[13px] font-bold text-carbon hover:underline cursor-pointer"
+                        className="mt-1 inline-flex items-center gap-1 min-h-[44px] text-[14px] font-semibold text-carbon hover:underline cursor-pointer"
                       >
                         {item.actionLabel}
                         <ArrowRight className="w-3.5 h-3.5" />
@@ -431,4 +381,16 @@ export function ExpenseAnalysisPanel({
       </section>
     </div>
   );
+}
+
+/** Four evenly spaced round values from 0 that cover `max`, e.g. 2,799 gives 0, 1,000, 2,000, 3,000. */
+function niceTicks(max: number): number[] {
+  if (!(max > 0)) return [0, 1];
+  const rough = max / 3;
+  const power = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((v) => v >= rough) ?? 10 * power;
+  const top = Math.ceil(max / step) * step;
+  const ticks: number[] = [];
+  for (let v = 0; v <= top + 1e-9; v += step) ticks.push(Number(v.toFixed(2)));
+  return ticks;
 }
