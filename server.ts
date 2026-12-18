@@ -5,7 +5,7 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, Type, ThinkingLevel, type Schema } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -99,6 +99,22 @@ const TIER_OCR_LIMITS: Record<PlanTier, number> = {
   business: 1000,
 };
 
+// ---- Scan speed ----
+// Users are promised a scan in under 30 seconds. These limits keep the server inside that.
+// Each outside lookup (Firebase, Stripe, exchange rates) gives up after this long.
+const LOOKUP_TIMEOUT_MS = 4_000;
+// The AI must answer within this long of the scan request arriving, fast model and backup together.
+const OCR_TOTAL_BUDGET_MS = 22_000;
+// The fast model gets this long before the backup model takes over.
+const OCR_PRIMARY_TIMEOUT_MS = 12_000;
+// The backup model is only tried if at least this much time is left.
+const OCR_MIN_ATTEMPT_MS = 4_000;
+// Flash-Lite is Google's fastest Gemini model and reads receipts in a few seconds. The previous
+// model, Gemini 4 Hydrogen, is a reasoning model that could take minutes, so it is now the backup.
+// Either can be changed with these environment variables without touching code.
+const OCR_PRIMARY_MODEL = process.env.GEMINI_OCR_MODEL || 'gemini-3.5-flash-lite';
+const OCR_FALLBACK_MODEL = process.env.GEMINI_OCR_FALLBACK_MODEL || 'gemini-4-hydrogen';
+
 // Stripe is the source of truth for plans. This is only a short-lived cache in front of it:
 // nothing is written to the container disk (Cloud Run loses it on restart) and nothing about the
 // plan is read from Firestore fields the user can edit.
@@ -142,7 +158,8 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
     return cachedCerts;
   }
   const resp = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+    { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) }
   );
   if (!resp.ok) {
     throw new Error('Failed to fetch Firebase token verification certificates.');
@@ -263,6 +280,7 @@ async function readFirestoreUserProfile(
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/users/${encodeURIComponent(uid)}`;
     const resp = await fetch(url, {
       headers: { Authorization: `Bearer ${idToken}` },
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });
     if (!resp.ok) return null;
     const docData = (await resp.json()) as { fields?: Record<string, FirestoreValue> };
@@ -313,6 +331,7 @@ async function writeFirestoreUserFields(
     const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents:commit`;
     const docName = `projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents/users/${uid}`;
     const resp = await fetch(commitUrl, {
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
       method: 'POST',
       headers: {
         Authorization: `Bearer ${idToken}`,
@@ -349,12 +368,15 @@ function getSafeBaseUrl(req: Request): string {
   return `${proto}://${safeHost}`;
 }
 
+let geminiClient: GoogleGenAI | null = null;
+
 function getGeminiClient(): GoogleGenAI {
+  if (geminiClient) return geminiClient;
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured on the server.');
   }
-  return new GoogleGenAI({
+  geminiClient = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -362,6 +384,136 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+  return geminiClient;
+}
+
+/** Thrown when no AI model could read the receipt before the deadline. */
+class OcrUnavailableError extends Error {}
+
+function receiptPrompt(todayIso: string): string {
+  return `Analyze this receipt or invoice image and extract structured accounting data for IRS Schedule C tax record-keeping.
+Today's date is ${todayIso}.
+Rules:
+- Extract the exact merchant/vendor name cleanly (e.g., "Staples", "Delta Air Lines", "Amazon Web Services").
+- Extract the transaction date in YYYY-MM-DD format. If year is missing or ambiguous, infer the most likely recent year based on ${todayIso}.
+- Extract the final total amount paid (positive number), any sales tax / VAT amount (0 if not shown), and any gratuity/tip amount (0 if not shown).
+- Set tipIncludedInTotal to true when the amount you return already includes the tip (for example a handwritten tip AND a handwritten new total). Set it to false when a tip was written on but the amount you return is the printed total before the tip.
+- Pick the single best matching category from this exact list: ${ALLOWED_CATEGORIES.join(', ')}.
+  - Use "Business Meals" (50%) for restaurants/coffee/client dining (NEVER Entertainment).
+  - Use "Entertainment" (0%) for concerts, sporting events, theater, golf, or recreation.
+  - Use "Local Rides & Transit" for Uber, Lyft, taxis, subway, or local rides.
+  - Use "Travel & Lodging" for airfare, rail, and out-of-town hotels.
+  - Use "Contract Labor (1099)" for independent contractors or freelancers paid for project labor.
+  - Use "Home Office & Utilities" for internet, phone, or utility bills.
+- Suggest deductiblePercent (0 for Entertainment, 50 for Business Meals, 100 for standard business expenses).
+- Draft a concise businessPurpose explaining why this expense supports the business (under 200 chars).
+- If Business Meals, list mealAttendees if visible on receipt or note who should be listed (otherwise empty string).
+- If Contract Labor (1099), extract contractorName (payee name).
+- Summarize purchased line items concisely in under 250 characters.
+- Assess extraction confidence as high, medium, or low based on image clarity and readability.`;
+}
+
+const RECEIPT_RESPONSE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    vendor: { type: Type.STRING, description: 'Clean merchant or vendor name.' },
+    date: { type: Type.STRING, description: 'Transaction date in YYYY-MM-DD format.' },
+    amount: { type: Type.NUMBER, description: 'Total amount paid on the receipt.' },
+    taxAmount: { type: Type.NUMBER, description: 'Tax amount included, or 0 if not listed.' },
+    tipAmount: { type: Type.NUMBER, description: 'Tip or gratuity amount, or 0 if not listed.' },
+    tipIncludedInTotal: {
+      type: Type.BOOLEAN,
+      description: 'True if the returned amount already includes the tip; false if the tip was added on top of it.',
+    },
+    currency: { type: Type.STRING, description: 'Three-letter ISO currency code such as USD, EUR, GBP, CAD.' },
+    category: { type: Type.STRING, description: 'Best matching tax category from the allowed list.' },
+    deductiblePercent: { type: Type.INTEGER, description: 'Recommended tax deductible percentage from 0 to 100.' },
+    paymentMethod: { type: Type.STRING, description: 'Payment method or last 4 digits if visible, otherwise empty string.' },
+    receiptNumber: { type: Type.STRING, description: 'Invoice or receipt reference number if visible, otherwise empty string.' },
+    businessPurpose: { type: Type.STRING, description: 'Suggested short business purpose for CPA records.' },
+    mealAttendees: { type: Type.STRING, description: 'Meal attendees if visible or applicable, otherwise empty string.' },
+    contractorName: { type: Type.STRING, description: 'Contractor payee name if Contract Labor, otherwise empty string.' },
+    lineItemsSummary: { type: Type.STRING, description: 'Concise summary of items or services on the receipt.' },
+    notes: { type: Type.STRING, description: 'Short suggested accounting memo.' },
+    confidence: { type: Type.STRING, description: 'Extraction confidence: high, medium, or low.' },
+  },
+  required: [
+    'vendor',
+    'date',
+    'amount',
+    'taxAmount',
+    'tipAmount',
+    'currency',
+    'category',
+    'deductiblePercent',
+    'paymentMethod',
+    'receiptNumber',
+    'businessPurpose',
+    'mealAttendees',
+    'contractorName',
+    'lineItemsSummary',
+    'notes',
+    'confidence',
+  ],
+};
+
+/** Flash-Lite models offer a "minimal" thinking level, the quickest. Other models start at "low". */
+function thinkingLevelFor(model: string): ThinkingLevel {
+  return /flash-lite/i.test(model) ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+}
+
+/**
+ * Reads a receipt with the fast model first. If it errors or takes too long, the backup model
+ * gets whatever time is left before the deadline. Nothing here can run past the deadline.
+ */
+async function extractReceiptWithAi(
+  ai: GoogleGenAI,
+  input: { data: string; mimeType: string; todayIso: string; deadline: number }
+  // JSON.parse gives back an untyped object; every field is checked by the caller.
+): Promise<{ parsed: ReturnType<typeof JSON.parse>; model: string }> {
+  const models = [OCR_PRIMARY_MODEL, OCR_FALLBACK_MODEL].filter(
+    (model, index, all) => Boolean(model) && all.indexOf(model) === index
+  );
+  const failures: string[] = [];
+
+  for (let i = 0; i < models.length; i += 1) {
+    const model = models[i];
+    const remaining = input.deadline - Date.now();
+    if (remaining < OCR_MIN_ATTEMPT_MS) break;
+    const isLastModel = i === models.length - 1;
+    const attemptMs = isLastModel ? remaining : Math.min(OCR_PRIMARY_TIMEOUT_MS, remaining);
+    const started = Date.now();
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: {
+          parts: [
+            { inlineData: { mimeType: input.mimeType, data: input.data } },
+            { text: receiptPrompt(input.todayIso) },
+          ],
+        },
+        config: {
+          abortSignal: AbortSignal.timeout(attemptMs),
+          systemInstruction:
+            'You are a meticulous bookkeeping OCR extraction engine. Always return valid JSON matching the schema.',
+          thinkingConfig: { thinkingLevel: thinkingLevelFor(model) },
+          maxOutputTokens: 4096,
+          responseMimeType: 'application/json',
+          responseSchema: RECEIPT_RESPONSE_SCHEMA,
+        },
+      });
+      const rawText = response.text?.trim();
+      if (!rawText) throw new Error('empty response');
+      return { parsed: JSON.parse(rawText), model };
+    } catch (err) {
+      const reason = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      const failure = `${model} failed after ${Date.now() - started}ms (${reason})`;
+      failures.push(failure);
+      console.warn(`[scan] ${failure}`);
+    }
+  }
+
+  throw new OcrUnavailableError(failures.join(' | ') || 'No time left to read the receipt.');
 }
 
 // Correctly classify Stripe subscription tier taking billing interval + metadata into account
@@ -465,6 +617,7 @@ function pickBestSubscription(subs: StripeSubscriptionLite[]): StripeSubscriptio
 async function stripeGet<T>(stripeKey: string, pathAndQuery: string): Promise<T | null> {
   const resp = await fetch(`https://api.stripe.com/v1/${pathAndQuery}`, {
     headers: { Authorization: `Bearer ${stripeKey}` },
+    signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
   });
   if (!resp.ok) return null;
   return (await resp.json()) as T;
@@ -717,11 +870,13 @@ async function startServer() {
 
     try {
       let fxResp = await fetch(
-        `https://api.frankfurter.app/${encodeURIComponent(safeDate)}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+        `https://api.frankfurter.app/${encodeURIComponent(safeDate)}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+        { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) }
       );
       if (!fxResp.ok && safeDate !== 'latest') {
         fxResp = await fetch(
-          `https://api.frankfurter.app/latest?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+          `https://api.frankfurter.app/latest?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+          { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) }
         );
       }
       if (!fxResp.ok) {
@@ -929,32 +1084,33 @@ async function startServer() {
   });
 
   app.post('/api/scan-receipt', async (req: Request, res: Response) => {
+    const requestStart = Date.now();
+    // The AI gets a hard deadline so the whole scan answers well inside the 30-second promise.
+    const aiDeadline = requestStart + OCR_TOTAL_BUDGET_MS;
+    const timings: Record<string, number> = {};
+    let ocrModelUsed = '';
+    const sendTimings = () => {
+      timings.total = Date.now() - requestStart;
+      const parts = Object.entries(timings).map(([name, ms]) => `${name};dur=${ms}`);
+      if (ocrModelUsed) parts.push(`model;desc="${ocrModelUsed}"`);
+      res.setHeader('Server-Timing', parts.join(', '));
+      const steps = Object.entries(timings)
+        .filter(([name]) => name !== 'total')
+        .map(([name, ms]) => `${name} ${ms}ms`)
+        .join(', ');
+      console.log(`[scan] ${timings.total}ms total${steps ? ` (${steps})` : ''}${ocrModelUsed ? ` via ${ocrModelUsed}` : ''}`);
+    };
+
     try {
       const user = await verifyFirebaseBearerToken(req);
+      timings.auth = Date.now() - requestStart;
 
       const { imageBase64, mimeType } = req.body as {
         imageBase64?: string;
         mimeType?: string;
       };
 
-      const fsProfile = await readFirestoreUserProfile(user.uid, user.idToken);
-      const billing = await resolveAuthoritativeBilling(user);
-      const monthlyLimit = TIER_OCR_LIMITS[billing.planTier];
-      const currentMonth = new Date().toISOString().slice(0, 7);
-
-      const memUsage = serverMonthlyScanCounts.get(user.uid);
-      const memCount = memUsage && memUsage.month === currentMonth ? memUsage.count : 0;
-      const fsCount = fsProfile?.ocrUsageMonth === currentMonth ? fsProfile.ocrScansThisMonth : 0;
-      const effectiveCount = Math.max(memCount, fsCount);
-
-      if (effectiveCount >= monthlyLimit) {
-        res.status(402).json({
-          error: `Monthly OCR limit reached (${monthlyLimit} scans on ${billing.planTier.replace('_', ' ')}). Upgrade your plan for more AI scans or add the receipt manually.`,
-          quotaExceeded: true,
-        });
-        return;
-      }
-
+      // Cheap checks first, so a bad upload never waits on Firestore or Stripe.
       if (!imageBase64 || typeof imageBase64 !== 'string') {
         res.status(400).json({ error: 'Receipt image data is required.' });
         return;
@@ -975,103 +1131,40 @@ async function startServer() {
         return;
       }
 
-      const ai = getGeminiClient();
-      const todayIso = new Date().toISOString().slice(0, 10);
+      // The scan count and the plan don't depend on each other, so look them up side by side.
+      const lookupsStart = Date.now();
+      const [fsProfile, billing] = await Promise.all([
+        readFirestoreUserProfile(user.uid, user.idToken),
+        resolveAuthoritativeBilling(user),
+      ]);
+      timings.lookups = Date.now() - lookupsStart;
+      const monthlyLimit = TIER_OCR_LIMITS[billing.planTier];
+      const currentMonth = new Date().toISOString().slice(0, 7);
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime,
-                data: cleanBase64,
-              },
-            },
-            {
-              text: `Analyze this receipt or invoice image and extract structured accounting data for IRS Schedule C tax record-keeping.
-Today's date is ${todayIso}.
-Rules:
-- Extract the exact merchant/vendor name cleanly (e.g., "Staples", "Delta Air Lines", "Amazon Web Services").
-- Extract the transaction date in YYYY-MM-DD format. If year is missing or ambiguous, infer the most likely recent year based on ${todayIso}.
-- Extract the final total amount paid (positive number), any sales tax / VAT amount (0 if not shown), and any gratuity/tip amount (0 if not shown).
-- Set tipIncludedInTotal to true when the amount you return already includes the tip (for example a handwritten tip AND a handwritten new total). Set it to false when a tip was written on but the amount you return is the printed total before the tip.
-- Pick the single best matching category from this exact list: ${ALLOWED_CATEGORIES.join(', ')}.
-  - Use "Business Meals" (50%) for restaurants/coffee/client dining (NEVER Entertainment).
-  - Use "Entertainment" (0%) for concerts, sporting events, theater, golf, or recreation.
-  - Use "Local Rides & Transit" for Uber, Lyft, taxis, subway, or local rides.
-  - Use "Travel & Lodging" for airfare, rail, and out-of-town hotels.
-  - Use "Contract Labor (1099)" for independent contractors or freelancers paid for project labor.
-  - Use "Home Office & Utilities" for internet, phone, or utility bills.
-- Suggest deductiblePercent (0 for Entertainment, 50 for Business Meals, 100 for standard business expenses).
-- Draft a concise businessPurpose explaining why this expense supports the business (under 200 chars).
-- If Business Meals, list mealAttendees if visible on receipt or note who should be listed (otherwise empty string).
-- If Contract Labor (1099), extract contractorName (payee name).
-- Summarize purchased line items concisely in under 250 characters.
-- Assess extraction confidence as high, medium, or low based on image clarity and readability.`,
-            },
-          ],
-        },
-        config: {
-          systemInstruction:
-            'You are a meticulous bookkeeping OCR extraction engine. Always return valid JSON matching the schema.',
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              vendor: { type: Type.STRING, description: 'Clean merchant or vendor name.' },
-              date: { type: Type.STRING, description: 'Transaction date in YYYY-MM-DD format.' },
-              amount: { type: Type.NUMBER, description: 'Total amount paid on the receipt.' },
-              taxAmount: { type: Type.NUMBER, description: 'Tax amount included, or 0 if not listed.' },
-              tipAmount: { type: Type.NUMBER, description: 'Tip or gratuity amount, or 0 if not listed.' },
-              tipIncludedInTotal: {
-                type: Type.BOOLEAN,
-                description: 'True if the returned amount already includes the tip; false if the tip was added on top of it.',
-              },
-              currency: { type: Type.STRING, description: 'Three-letter ISO currency code such as USD, EUR, GBP, CAD.' },
-              category: { type: Type.STRING, description: 'Best matching tax category from the allowed list.' },
-              deductiblePercent: { type: Type.INTEGER, description: 'Recommended tax deductible percentage from 0 to 100.' },
-              paymentMethod: { type: Type.STRING, description: 'Payment method or last 4 digits if visible, otherwise empty string.' },
-              receiptNumber: { type: Type.STRING, description: 'Invoice or receipt reference number if visible, otherwise empty string.' },
-              businessPurpose: { type: Type.STRING, description: 'Suggested short business purpose for CPA records.' },
-              mealAttendees: { type: Type.STRING, description: 'Meal attendees if visible or applicable, otherwise empty string.' },
-              contractorName: { type: Type.STRING, description: 'Contractor payee name if Contract Labor, otherwise empty string.' },
-              lineItemsSummary: { type: Type.STRING, description: 'Concise summary of items or services on the receipt.' },
-              notes: { type: Type.STRING, description: 'Short suggested accounting memo.' },
-              confidence: { type: Type.STRING, description: 'Extraction confidence: high, medium, or low.' },
-            },
-            required: [
-              'vendor',
-              'date',
-              'amount',
-              'taxAmount',
-              'tipAmount',
-              'currency',
-              'category',
-              'deductiblePercent',
-              'paymentMethod',
-              'receiptNumber',
-              'businessPurpose',
-              'mealAttendees',
-              'contractorName',
-              'lineItemsSummary',
-              'notes',
-              'confidence',
-            ],
-          },
-        },
-      });
+      const memUsage = serverMonthlyScanCounts.get(user.uid);
+      const memCount = memUsage && memUsage.month === currentMonth ? memUsage.count : 0;
+      const fsCount = fsProfile?.ocrUsageMonth === currentMonth ? fsProfile.ocrScansThisMonth : 0;
+      const effectiveCount = Math.max(memCount, fsCount);
 
-      const rawText = response.text?.trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'OCR service returned an empty response.' });
+      if (effectiveCount >= monthlyLimit) {
+        sendTimings();
+        res.status(402).json({
+          error: `Monthly OCR limit reached (${monthlyLimit} scans on ${billing.planTier.replace('_', ' ')}). Upgrade your plan for more AI scans or add the receipt manually.`,
+          quotaExceeded: true,
+        });
         return;
       }
 
-      const parsed = JSON.parse(rawText);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const aiStart = Date.now();
+      const { parsed, model } = await extractReceiptWithAi(getGeminiClient(), {
+        data: cleanBase64,
+        mimeType: normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime,
+        todayIso,
+        deadline: aiDeadline,
+      });
+      timings.ai = Date.now() - aiStart;
+      ocrModelUsed = model;
 
       const validCategory = (ALLOWED_CATEGORIES as readonly string[]).includes(parsed.category)
         ? parsed.category
@@ -1112,11 +1205,14 @@ Rules:
       const nextCount = effectiveCount + 1;
       serverMonthlyScanCounts.set(user.uid, { month: currentMonth, count: nextCount });
       // Firestore rules only let this counter go up within a month, so the browser can't reset it.
+      const saveStart = Date.now();
       await writeFirestoreUserFields(user.uid, user.idToken, {
         ocrScansThisMonth: nextCount,
         ocrUsageMonth: currentMonth,
       });
+      timings.save = Date.now() - saveStart;
 
+      sendTimings();
       res.json({
         vendor: String(parsed.vendor || '').trim().slice(0, 140),
         date: dateMatch,
@@ -1138,9 +1234,17 @@ Rules:
         ocrScansThisMonth: nextCount,
         ocrUsageMonth: currentMonth,
         planTier: billing.planTier,
+        scanModel: model,
+        scanMs: Date.now() - requestStart,
       });
     } catch (err: unknown) {
       console.error('Receipt OCR scan failed:', err);
+      if (!res.headersSent) sendTimings();
+      if (err instanceof OcrUnavailableError) {
+        // The AI couldn't answer in time. The phone keeps the photo and asks for the details.
+        res.status(504).json({ error: 'The scan took too long. Your photo is saved, so add the details yourself.' });
+        return;
+      }
       const message = err instanceof Error ? err.message : 'Receipt OCR scan failed.';
       const status =
         message.includes('Bearer') || message.includes('token') || message.includes('Session')

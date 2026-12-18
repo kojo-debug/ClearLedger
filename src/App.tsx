@@ -56,8 +56,13 @@ import { MoreScreen, SettingsScreen, type MorePage, type TaxSettings } from './m
 import { ReceiptSheet } from './mobile/ReceiptSheet';
 import { CaptureTray } from './mobile/CaptureTray';
 import { SignInScreen } from './mobile/SignInScreen';
-import { useCaptureQueue } from './mobile/useCaptureQueue';
+import { useCaptureQueue, type PreparedPhoto } from './mobile/useCaptureQueue';
 import { Wordmark } from './mobile/ui';
+
+// How long a scanned receipt waits for its photo backup before being saved anyway.
+// The backup keeps going, and the receipt is marked as backed up when it finishes.
+const PHOTO_BACKUP_WAIT_MS = 5_000;
+const wait = (ms: number) => new Promise<'still_running'>((resolve) => setTimeout(() => resolve('still_running'), ms));
 
 type Tab = 'home' | 'check' | 'report' | 'more';
 
@@ -349,14 +354,46 @@ function KepThatApp() {
   };
 
   // ---------- Receipts ----------
+  /** Starts saving and backing up a scanned photo straight away, while the AI is still reading it. */
+  const prepareReceiptPhoto = useCallback(
+    (imageDataUrl: string): PreparedPhoto => {
+      if (!user) return { receiptId: '', local: Promise.resolve(), backup: Promise.resolve(null) };
+      const receiptId = doc(collection(db, 'users', user.uid, 'receipts')).id;
+      return {
+        receiptId,
+        local: saveLocalReceiptImage(receiptId, imageDataUrl),
+        backup: uploadReceiptImageToCloud(user.uid, receiptId, imageDataUrl).catch((uploadErr: unknown) => {
+          // Saved on the phone; the receipt shows "Not backed up" with a retry button.
+          console.warn('Receipt photo backup failed; kept on this device:', uploadErr);
+          return null;
+        }),
+      };
+    },
+    [user]
+  );
+
   const handleSaveReceipt = useCallback(
-    async (form: ReceiptFormValues, localImageDataUrl: string | null) => {
+    async (form: ReceiptFormValues, localImageDataUrl: string | null, prepared?: PreparedPhoto) => {
       if (!user) return;
-      const newDocRef = doc(collection(db, 'users', user.uid, 'receipts'));
+      const newDocRef = prepared?.receiptId
+        ? doc(db, 'users', user.uid, 'receipts', prepared.receiptId)
+        : doc(collection(db, 'users', user.uid, 'receipts'));
       let cloudImageUrl = '';
       let cloudImagePath = '';
       let cloudImageSynced = false;
-      if (localImageDataUrl) {
+      let backupStillRunning: PreparedPhoto['backup'] | null = null;
+      if (localImageDataUrl && prepared) {
+        // The backup started when the photo was taken, so it has usually finished by now.
+        await prepared.local;
+        const result = await Promise.race([prepared.backup, wait(PHOTO_BACKUP_WAIT_MS)]);
+        if (result === 'still_running') {
+          backupStillRunning = prepared.backup;
+        } else if (result) {
+          cloudImageUrl = result.url;
+          cloudImagePath = result.path;
+          cloudImageSynced = true;
+        }
+      } else if (localImageDataUrl) {
         await saveLocalReceiptImage(newDocRef.id, localImageDataUrl);
         try {
           const uploaded = await uploadReceiptImageToCloud(user.uid, newDocRef.id, localImageDataUrl);
@@ -384,6 +421,25 @@ function KepThatApp() {
         setSelectedYear(sanitized.taxYear);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/receipts/${newDocRef.id}`);
+      }
+      if (backupStillRunning) {
+        // Slow connection: the receipt is already saved, so finish the backup in the background.
+        void backupStillRunning.then(async (uploaded) => {
+          if (!uploaded) return;
+          try {
+            await updateDoc(newDocRef, {
+              cloudImageUrl: uploaded.url,
+              cloudImagePath: uploaded.path,
+              cloudImageSynced: true,
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+            // The receipt was deleted before its photo finished uploading, so remove the photo too.
+            if (code === 'not-found') await deleteReceiptImageFromCloud(uploaded.path);
+            else console.warn('Could not mark the receipt photo as backed up:', err);
+          }
+        });
       }
     },
     [user, profile?.country]
@@ -612,6 +668,7 @@ function KepThatApp() {
     profile,
     homeCurrency,
     scansLeft,
+    preparePhoto: prepareReceiptPhoto,
     saveReceipt: handleSaveReceipt,
     onScanCounted: (count) =>
       setBilling((prev) => ({ ...prev, ocrScansThisMonth: Math.max(prev.ocrScansThisMonth, count), ocrUsageMonth: getCurrentUsageMonth() })),

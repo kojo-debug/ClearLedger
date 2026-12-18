@@ -13,43 +13,70 @@ import {
 } from './taxRules';
 import { getCountryDefaultDeductiblePercent } from './countryTaxRules';
 
-/** Shrinks photos to 1600px JPEG before upload and OCR; PDFs pass through. */
-export async function compressReceiptImage(file: File): Promise<{ base64: string; mimeType: string }> {
-  const readAsDataUrl = () =>
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error('Could not read that file.'));
-      reader.readAsDataURL(file);
-    });
+// ---- Scan speed ----
+// Users are promised a scan in under 30 seconds. After this long the phone stops waiting for the AI,
+// keeps the photo and asks for the details. The server answers before this (see server.ts).
+export const SCAN_TIMEOUT_MS = 28_000;
+const FX_TIMEOUT_MS = 4_000;
+const MAX_IMAGE_DIMENSION = 1600;
 
-  const original = await readAsDataUrl();
-  if (file.type === 'application/pdf') return { base64: original, mimeType: 'application/pdf' };
+/** AbortSignal.timeout with a fallback for older phones (iOS 15 and earlier) that lack it. */
+export function timeoutSignal(ms: number): AbortSignal {
+  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
 
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const maxDim = 1600;
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        const scale = maxDim / Math.max(width, height);
-        width = Math.round(width * scale);
-        height = Math.round(height * scale);
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve({ base64: original, mimeType: file.type || 'image/jpeg' });
-        return;
-      }
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve({ base64: canvas.toDataURL('image/jpeg', 0.85), mimeType: 'image/jpeg' });
-    };
-    img.onerror = () => resolve({ base64: original, mimeType: file.type || 'image/jpeg' });
-    img.src = original;
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Could not read that file.'));
+    reader.readAsDataURL(file);
   });
+}
+
+/**
+ * Shrinks photos to 1600px JPEG before upload and OCR; PDFs pass through.
+ * The photo is decoded straight from the file, which avoids turning a 5 MB camera
+ * photo into a giant text string first and is noticeably quicker on phones.
+ */
+export async function compressReceiptImage(file: File): Promise<{ base64: string; mimeType: string }> {
+  if (file.type === 'application/pdf') return { base64: await readFileAsDataUrl(file), mimeType: 'application/pdf' };
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const shrunk = await new Promise<string | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        let width = img.naturalWidth;
+        let height = img.naturalHeight;
+        if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
+          const scale = MAX_IMAGE_DIMENSION / Math.max(width, height);
+          width = Math.round(width * scale);
+          height = Math.round(height * scale);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx || !width || !height) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.onerror = () => resolve(null);
+      img.src = objectUrl;
+    });
+    if (shrunk) return { base64: shrunk, mimeType: 'image/jpeg' };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+  // The browser couldn't draw it (for example a HEIC photo on some phones): send the original.
+  return { base64: await readFileAsDataUrl(file), mimeType: file.type || 'image/jpeg' };
 }
 
 export interface ScanResult {
@@ -71,25 +98,45 @@ export interface ScanResult {
   notes?: string;
   confidence?: OcrConfidence;
   ocrScansThisMonth?: number;
+  /** Which AI model read the receipt and how long the server took, for troubleshooting. */
+  scanModel?: string;
+  scanMs?: number;
 }
 
 export class ScanQuotaError extends Error {}
+export class ScanTimeoutError extends Error {}
 
 export async function scanReceiptImage(base64: string, mimeType: string): Promise<ScanResult> {
   const idToken = await auth.currentUser?.getIdToken();
   if (!idToken) throw new Error('Sign in again to scan receipts.');
-  const response = await fetch('/api/scan-receipt', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-    body: JSON.stringify({ imageBase64: base64, mimeType }),
-  });
+  const started = performance.now();
+  let response: Response;
+  try {
+    response = await fetch('/api/scan-receipt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify({ imageBase64: base64, mimeType }),
+      signal: timeoutSignal(SCAN_TIMEOUT_MS),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      throw new ScanTimeoutError('The scan took too long.');
+    }
+    throw err;
+  }
   const payload = (await response.json().catch(() => ({}))) as ScanResult & {
     error?: string;
     quotaExceeded?: boolean;
   };
+  console.info(
+    `[KepThat scan] ${Math.round(performance.now() - started)}ms on the phone` +
+      (payload.scanMs ? `, ${payload.scanMs}ms on the server` : '') +
+      (payload.scanModel ? ` (${payload.scanModel})` : '')
+  );
   if (response.status === 402 || payload.quotaExceeded) {
     throw new ScanQuotaError(payload.error || 'You have used this month’s AI scans.');
   }
+  if (response.status === 504) throw new ScanTimeoutError(payload.error || 'The scan took too long.');
   if (!response.ok) throw new Error(payload.error || 'The scan didn’t work.');
   return payload;
 }
@@ -99,7 +146,8 @@ export async function fetchFxRate(from: string, to: string, date: string): Promi
   if (!clean || clean === to || clean.length !== 3) return 1;
   try {
     const resp = await fetch(
-      `/api/fx-rate?from=${encodeURIComponent(clean)}&to=${encodeURIComponent(to)}&date=${encodeURIComponent(date)}`
+      `/api/fx-rate?from=${encodeURIComponent(clean)}&to=${encodeURIComponent(to)}&date=${encodeURIComponent(date)}`,
+      { signal: timeoutSignal(FX_TIMEOUT_MS) }
     );
     if (!resp.ok) return null;
     const data = (await resp.json()) as { rate?: number };
