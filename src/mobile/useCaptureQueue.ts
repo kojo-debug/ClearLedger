@@ -15,6 +15,7 @@ export interface CaptureItem {
   id: string;
   thumb: string | null;
   status: CaptureStatus;
+  needsReview?: boolean;
   vendor?: string;
   amount?: number;
   message?: string;
@@ -66,22 +67,33 @@ export function useCaptureQueue({ profile, homeCurrency, scansLeft, preparePhoto
       saveReceipt: save,
       onScanCounted: counted,
     } = optsRef.current;
-    let image: { base64: string; mimeType: string } | null = null;
+    let image: { base64: string; mimeType: string; thumb: string | null } | null = null;
     let prepared: PreparedPhoto | undefined;
+    let reservedSlot = false;
     try {
       image = await compressReceiptImage(file);
-      update(id, { status: 'reading', thumb: image.mimeType === 'application/pdf' ? null : image.base64 });
+      update(id, { status: 'reading', thumb: image.thumb });
       // Save and back up the photo now, while the AI reads it, rather than after.
       prepared = prepare(image.base64);
 
       if (scansLeftRef.current <= 0) throw new ScanQuotaError('No AI scans left this month.');
-      const scan = await scanReceiptImage(image.base64, image.mimeType);
       scansLeftRef.current -= 1;
+      reservedSlot = true;
+
+      const scan = await scanReceiptImage(image.base64, image.mimeType);
       if (typeof scan.ocrScansThisMonth === 'number') counted(scan.ocrScansThisMonth);
       const form = await formFromScan(scan, p, cur);
       await save({ ...form, hasLocalImage: true }, image.base64, prepared);
-      update(id, { status: 'saved', vendor: form.vendor, amount: form.amount });
+      update(id, {
+        status: 'saved',
+        needsReview: form.status === 'needs_review',
+        vendor: form.vendor,
+        amount: form.amount,
+      });
     } catch (err) {
+      if (reservedSlot && !(err instanceof ScanQuotaError)) {
+        scansLeftRef.current += 1;
+      }
       if (!image) {
         update(id, { status: 'failed', message: err instanceof Error ? err.message : 'Could not read that file.' });
         return;
@@ -96,10 +108,10 @@ export function useCaptureQueue({ profile, homeCurrency, scansLeft, preparePhoto
             ...form,
             vendor: 'Receipt photo',
             notes: outOfScans
-              ? 'Saved without an AI scan (monthly scans used up). Add the details.'
+              ? 'Saved without an AI scan (monthly scans used up).'
               : tooSlow
-                ? 'The scan took too long on this one. Add the details.'
-                : 'The scan couldn’t read this one. Add the details.',
+                ? 'Photo saved. The scan took too long to read it.'
+                : 'Photo saved. The receipt text could not be read automatically.',
             hasLocalImage: true,
           },
           image.base64,
@@ -107,11 +119,8 @@ export function useCaptureQueue({ profile, homeCurrency, scansLeft, preparePhoto
         );
         update(id, {
           status: 'photo_only',
-          message: outOfScans
-            ? 'Saved. Out of AI scans, so add the details yourself.'
-            : tooSlow
-              ? 'Saved. The scan took too long, so add the details yourself.'
-              : 'Saved. Add the details yourself.',
+          needsReview: true,
+          message: outOfScans ? 'Saved. Out of AI scans this month.' : tooSlow ? 'Saved. The scan took too long.' : 'Saved. Unreadable photo.',
         });
       } catch (saveErr) {
         update(id, { status: 'failed', message: saveErr instanceof Error ? saveErr.message : 'Could not save.' });
@@ -132,7 +141,7 @@ export function useCaptureQueue({ profile, homeCurrency, scansLeft, preparePhoto
 
   const addFiles = useCallback(
     (files: FileList | File[]) => {
-      const list = Array.from(files).slice(0, 25);
+      const list = Array.from(files);
       const added: CaptureItem[] = list.map(() => ({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         thumb: null,

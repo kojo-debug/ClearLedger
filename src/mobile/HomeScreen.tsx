@@ -97,7 +97,7 @@ export function HomeScreen({
               Roughly <strong className="font-bold text-sage-deep">{formatCurrency(stats.savings, currency)}</strong> less tax at your {taxRatePercent}% rate.
             </>
           ) : (
-            'Confirm a receipt and it counts here.'
+            'Scan a receipt and KepThat extracts the tax deduction automatically.'
           )}
         </p>
       </section>
@@ -111,10 +111,10 @@ export function HomeScreen({
           <span className="amount-wide text-[30px] leading-none">{stats.waitingCount}</span>
           <span className="flex-1 text-[15px] leading-snug">
             <span className="font-bold block">
-              {stats.waitingCount === 1 ? 'receipt to check' : 'receipts to check'}
+              {stats.waitingCount === 1 ? 'unreadable receipt' : 'unreadable receipts'}
             </span>
             <span className="text-ink/75">
-              About {formatCurrency(stats.pending, currency)} more once confirmed
+              Tap to add store or total
             </span>
           </span>
           <ChevronRight className="w-5 h-5" />
@@ -178,13 +178,13 @@ export function HomeScreen({
           <h2 className="text-[20px] font-extrabold tracking-tight">Start with the receipt in your pocket</h2>
           <ol className="mt-3 space-y-2.5 text-[15px] text-ink-soft">
             <li className="flex gap-3">
-              <span className="amount-wide text-carbon w-4">1</span>Tap Scan and take a photo. Take several in a row if you have a stack.
+              <span className="amount-wide text-carbon w-4">1</span>Tap Scan and snap a receipt or upload a whole stack at once.
             </li>
             <li className="flex gap-3">
-              <span className="amount-wide text-carbon w-4">2</span>KepThat reads the store, total and date, then puts it in Check.
+              <span className="amount-wide text-carbon w-4">2</span>KepThat extracts store, date, total, tax, and Schedule C category automatically—no typing needed.
             </li>
             <li className="flex gap-3">
-              <span className="amount-wide text-carbon w-4">3</span>Confirm it. Download monthly or yearly Schedule C reports anytime from Report.
+              <span className="amount-wide text-carbon w-4">3</span>Download monthly or yearly tax reports anytime from Report.
             </li>
           </ol>
           <div className="mt-5 flex flex-col gap-2.5">

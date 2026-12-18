@@ -391,51 +391,46 @@ function getGeminiClient(): GoogleGenAI {
 class OcrUnavailableError extends Error {}
 
 function receiptPrompt(todayIso: string): string {
-  return `Analyze this receipt or invoice image and extract structured accounting data for IRS Schedule C tax record-keeping.
-Today's date is ${todayIso}.
-Rules:
-- Extract the exact merchant/vendor name cleanly (e.g., "Staples", "Delta Air Lines", "Amazon Web Services").
-- Extract the transaction date in YYYY-MM-DD format. If year is missing or ambiguous, infer the most likely recent year based on ${todayIso}.
-- Extract the final total amount paid (positive number), any sales tax / VAT amount (0 if not shown), and any gratuity/tip amount (0 if not shown).
-- Set tipIncludedInTotal to true when the amount you return already includes the tip (for example a handwritten tip AND a handwritten new total). Set it to false when a tip was written on but the amount you return is the printed total before the tip.
-- Pick the single best matching category from this exact list: ${ALLOWED_CATEGORIES.join(', ')}.
-  - Use "Business Meals" (50%) for restaurants/coffee/client dining (NEVER Entertainment).
-  - Use "Entertainment" (0%) for concerts, sporting events, theater, golf, or recreation.
-  - Use "Local Rides & Transit" for Uber, Lyft, taxis, subway, or local rides.
-  - Use "Travel & Lodging" for airfare, rail, and out-of-town hotels.
-  - Use "Contract Labor (1099)" for independent contractors or freelancers paid for project labor.
-  - Use "Home Office & Utilities" for internet, phone, or utility bills.
-- Suggest deductiblePercent (0 for Entertainment, 50 for Business Meals, 100 for standard business expenses).
-- Draft a concise businessPurpose explaining why this expense supports the business (under 200 chars).
-- If Business Meals, list mealAttendees if visible on receipt or note who should be listed (otherwise empty string).
-- If Contract Labor (1099), extract contractorName (payee name).
-- Summarize purchased line items concisely in under 250 characters.
-- Assess extraction confidence as high, medium, or low based on image clarity and readability.`;
+  return `Extract IRS Schedule C bookkeeping data from this receipt. Today: ${todayIso}.
+- vendor: Clean merchant name from header, logo, domain, or address.
+- date: YYYY-MM-DD (infer recent year <= ${todayIso} if omitted).
+- amount: Final total paid (number), taxAmount (0 if absent), tipAmount (0 if absent).
+- tipIncludedInTotal: true if amount already includes tip, false if tip was added separately.
+- currency: 3-letter ISO code (default USD for $).
+- category: Best match from: ${ALLOWED_CATEGORIES.join(', ')}.
+  (Restaurants/coffee -> Business Meals; concerts/golf/tickets -> Entertainment; Uber/Lyft/taxi/transit -> Local Rides & Transit; airfare/hotel -> Travel & Lodging; freelancers -> Contract Labor (1099); phone/internet/utilities -> Home Office & Utilities).
+- deductiblePercent: 0 Entertainment, 50 Business Meals, 100 standard business.
+- businessPurpose: Always infer a concise 4-10 word business purpose from vendor & items (never leave blank if readable).
+- mealAttendees: Only if printed or handwritten on receipt, else "".
+- contractorName: Payee if Contract Labor (1099), else "".
+- lineItemsSummary: Short comma-separated items (<100 chars).
+- notes: "" unless there is a special tip/refund discrepancy.
+- confidence: high, medium, or low.`;
 }
 
 const RECEIPT_RESPONSE_SCHEMA: Schema = {
   type: Type.OBJECT,
   properties: {
     vendor: { type: Type.STRING, description: 'Clean merchant or vendor name.' },
-    date: { type: Type.STRING, description: 'Transaction date in YYYY-MM-DD format.' },
-    amount: { type: Type.NUMBER, description: 'Total amount paid on the receipt.' },
-    taxAmount: { type: Type.NUMBER, description: 'Tax amount included, or 0 if not listed.' },
-    tipAmount: { type: Type.NUMBER, description: 'Tip or gratuity amount, or 0 if not listed.' },
+    date: { type: Type.STRING, description: 'Transaction date YYYY-MM-DD.' },
+    amount: { type: Type.NUMBER, description: 'Total amount paid.' },
+    taxAmount: { type: Type.NUMBER, description: 'Sales tax/VAT, or 0.' },
+    tipAmount: { type: Type.NUMBER, description: 'Tip/gratuity, or 0.' },
     tipIncludedInTotal: {
       type: Type.BOOLEAN,
-      description: 'True if the returned amount already includes the tip; false if the tip was added on top of it.',
+      description: 'True if returned amount already includes tip.',
     },
-    currency: { type: Type.STRING, description: 'Three-letter ISO currency code such as USD, EUR, GBP, CAD.' },
-    category: { type: Type.STRING, description: 'Best matching tax category from the allowed list.' },
-    deductiblePercent: { type: Type.INTEGER, description: 'Recommended tax deductible percentage from 0 to 100.' },
-    paymentMethod: { type: Type.STRING, description: 'Payment method or last 4 digits if visible, otherwise empty string.' },
-    receiptNumber: { type: Type.STRING, description: 'Invoice or receipt reference number if visible, otherwise empty string.' },
-    businessPurpose: { type: Type.STRING, description: 'Suggested short business purpose for CPA records.' },
-    mealAttendees: { type: Type.STRING, description: 'Meal attendees if visible or applicable, otherwise empty string.' },
-    contractorName: { type: Type.STRING, description: 'Contractor payee name if Contract Labor, otherwise empty string.' },
-    lineItemsSummary: { type: Type.STRING, description: 'Concise summary of items or services on the receipt.' },
-    notes: { type: Type.STRING, description: 'Short suggested accounting memo.' },
-    confidence: { type: Type.STRING, description: 'Extraction confidence: high, medium, or low.' },
+    currency: { type: Type.STRING, description: '3-letter ISO currency code.' },
+    category: { type: Type.STRING, description: 'Best matching category from allowed list.' },
+    deductiblePercent: { type: Type.INTEGER, description: 'Deductible percentage 0-100.' },
+    paymentMethod: { type: Type.STRING, description: 'Card/payment method if visible, else "".' },
+    receiptNumber: { type: Type.STRING, description: 'Receipt/invoice number if visible, else "".' },
+    businessPurpose: { type: Type.STRING, description: 'Concise 4-10 word IRS business purpose.' },
+    mealAttendees: { type: Type.STRING, description: 'Attendee names only if shown on receipt, else "".' },
+    contractorName: { type: Type.STRING, description: 'Payee name if Contract Labor, else "".' },
+    lineItemsSummary: { type: Type.STRING, description: 'Brief item summary (<100 chars).' },
+    notes: { type: Type.STRING, description: 'Empty unless special adjustment exists.' },
+    confidence: { type: Type.STRING, description: 'high, medium, or low.' },
   },
   required: [
     'vendor',
@@ -495,7 +490,7 @@ async function extractReceiptWithAi(
         config: {
           abortSignal: AbortSignal.timeout(attemptMs),
           systemInstruction:
-            'You are a meticulous bookkeeping OCR extraction engine. Always return valid JSON matching the schema.',
+            'Fast, accurate receipt OCR extractor. Return concise JSON matching the schema with no extra verbosity.',
           thinkingConfig: { thinkingLevel: thinkingLevelFor(model) },
           maxOutputTokens: 4096,
           responseMimeType: 'application/json',
@@ -1204,13 +1199,12 @@ async function startServer() {
       // Authoritatively increment scan count in both server cache and Firestore
       const nextCount = effectiveCount + 1;
       serverMonthlyScanCounts.set(user.uid, { month: currentMonth, count: nextCount });
-      // Firestore rules only let this counter go up within a month, so the browser can't reset it.
-      const saveStart = Date.now();
-      await writeFirestoreUserFields(user.uid, user.idToken, {
+      // Saved in the background so the user isn't kept waiting. Firestore rules only let this
+      // counter go up within a month, so the browser can't reset it.
+      void writeFirestoreUserFields(user.uid, user.idToken, {
         ocrScansThisMonth: nextCount,
         ocrUsageMonth: currentMonth,
-      });
-      timings.save = Date.now() - saveStart;
+      }).catch((err) => console.warn('Background OCR count persistence warning:', err));
 
       sendTimings();
       res.json({

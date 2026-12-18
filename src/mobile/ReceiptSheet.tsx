@@ -85,6 +85,7 @@ export function ReceiptSheet({
   const [nums, setNums] = useState<Record<NumKey, string>>(() => numsFrom(initial));
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -97,6 +98,7 @@ export function ReceiptSheet({
     setNums(numsFrom(initial));
     setError(null);
     setConfirmDelete(false);
+    setDeleting(false);
     setShowMore(false);
     setSplit({ on: false, lodging: initial.amount ? String(initial.amount) : '', meals: '', incidentals: '', attendees: '' });
   }, [open, initial]);
@@ -259,19 +261,52 @@ export function ReceiptSheet({
             <span className="text-ink-soft">Counts toward deductions</span>
             <span className="amount-wide text-[17px]">{formatCurrency(preview.deductibleAmount, homeCurrency)}</span>
           </div>
-          <div className="grid grid-cols-[1fr_1.4fr] gap-2.5">
-            <button
-              type="button"
+          {receipt && onDelete ? (
+            <div className="grid grid-cols-[auto_1fr] gap-2.5">
+              <button
+                type="button"
+                disabled={saving || deleting}
+                onClick={async () => {
+                  if (!confirmDelete) {
+                    setConfirmDelete(true);
+                    return;
+                  }
+                  setDeleting(true);
+                  setError(null);
+                  try {
+                    await onDelete(receipt.id);
+                    onClose();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Could not delete this receipt.');
+                    setConfirmDelete(false);
+                  } finally {
+                    setDeleting(false);
+                  }
+                }}
+                className={`min-h-[54px] px-4 rounded-2xl border-[1.5px] flex items-center justify-center gap-2 font-semibold text-[15px] transition-colors cursor-pointer disabled:opacity-50 ${
+                  confirmDelete
+                    ? 'bg-dupe-ink border-dupe-ink text-white'
+                    : 'border-dupe-ink/25 bg-dupe/40 text-dupe-ink hover:bg-dupe/70'
+                }`}
+              >
+                {deleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                <span>{confirmDelete ? 'Confirm delete' : 'Delete'}</span>
+              </button>
+              <PrimaryButton
+                disabled={saving || deleting}
+                onClick={() => void save(form.status === 'non_deductible' ? 'non_deductible' : 'verified')}
+              >
+                {saving ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Save changes'}
+              </PrimaryButton>
+            </div>
+          ) : (
+            <PrimaryButton
               disabled={saving}
-              onClick={() => void save(form.status === 'non_deductible' ? 'non_deductible' : 'needs_review')}
-              className="min-h-[54px] rounded-2xl border-[1.5px] border-ink/15 bg-slip font-semibold text-[15px] disabled:opacity-40"
+              onClick={() => void save(form.status === 'non_deductible' ? 'non_deductible' : 'verified')}
             >
-              Save for later
-            </button>
-            <PrimaryButton disabled={saving || form.status === 'non_deductible'} onClick={() => void save('verified')}>
-              {saving ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Confirm'}
+              {saving ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Save receipt'}
             </PrimaryButton>
-          </div>
+          )}
         </div>
       }
     >
@@ -701,24 +736,6 @@ export function ReceiptSheet({
                 onChange={(e) => set('status', e.target.checked ? 'non_deductible' : 'needs_review')}
               />
             </label>
-            {receipt && onDelete && (
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!confirmDelete) {
-                    setConfirmDelete(true);
-                    return;
-                  }
-                  await onDelete(receipt.id);
-                  onClose();
-                }}
-                className={`w-full min-h-[48px] rounded-xl flex items-center justify-center gap-2 font-semibold text-[15px] ${
-                  confirmDelete ? 'bg-dupe-ink text-white' : 'text-dupe-ink'
-                }`}
-              >
-                <Trash2 className="w-4 h-4" /> {confirmDelete ? 'Tap again to delete for good' : 'Delete receipt'}
-              </button>
-            )}
           </div>
         )}
       </div>
