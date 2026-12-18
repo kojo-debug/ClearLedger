@@ -312,6 +312,25 @@ export function ReceiptSheet({
       }
     >
       <div className="space-y-5 pt-1">
+        {receipt && form.category === 'Business Meals' && !receipt.isSample && (
+          <div className="flex items-center justify-between gap-3 rounded-xl bg-slip border border-rule px-3.5 py-2.5">
+            <p className="text-[14px] leading-snug text-ink-soft">
+              {form.status === 'non_deductible' ? (
+                <>Saved as a <span className="font-semibold text-ink">personal meal</span>, so it doesn’t count.</>
+              ) : (
+                <>Counted as a <span className="font-semibold text-ink">business meal</span> at {form.deductiblePercent}%.</>
+              )}
+            </p>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void save(form.status === 'non_deductible' ? 'verified' : 'non_deductible')}
+              className="shrink-0 min-h-[44px] px-3.5 rounded-xl border-[1.5px] border-rule bg-paper text-[14px] font-semibold text-carbon hover:bg-carbon-wash transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {form.status === 'non_deductible' ? 'This was for business' : 'This was personal'}
+            </button>
+          </div>
+        )}
         {receipt && isPersonalGrocery(form) && (
           <div className="rounded-xl bg-carbon-wash px-3.5 py-3 space-y-2.5">
             <p className="text-[14px] leading-snug text-carbon-deep">

@@ -400,7 +400,7 @@ function receiptPrompt(todayIso: string): string {
 - category: Best match from: ${ALLOWED_CATEGORIES.join(', ')}.
   (Restaurants/coffee -> Business Meals, never a grocery store; groceries -> Supplies & Materials; concerts/golf/tickets -> Entertainment; Uber/Lyft/taxi/transit -> Local Rides & Transit; airfare/hotel -> Travel & Lodging; freelancers -> Contract Labor (1099); phone/internet/utilities -> Home Office & Utilities).
 - deductiblePercent: 0 Entertainment, 50 Business Meals, 100 standard business.
-- businessPurpose: Always infer a concise 4-10 word business purpose from vendor & items (never leave blank if readable).
+- businessPurpose: What was bought, in 3-8 plain words, taken only from the receipt (e.g. "Lunch for 2", "Printer ink and paper", "Hotel stay, 2 nights"). Never guess why it was bought or who was there: this becomes the person's tax record.
 - mealAttendees: Only if printed or handwritten on receipt, else "".
 - contractorName: Payee if Contract Labor (1099), else "".
 - lineItemsSummary: Short comma-separated items (<100 chars).
@@ -426,7 +426,7 @@ const RECEIPT_RESPONSE_SCHEMA: Schema = {
     deductiblePercent: { type: Type.INTEGER, description: 'Deductible percentage 0-100.' },
     paymentMethod: { type: Type.STRING, description: 'Card/payment method if visible, else "".' },
     receiptNumber: { type: Type.STRING, description: 'Receipt/invoice number if visible, else "".' },
-    businessPurpose: { type: Type.STRING, description: 'Concise 4-10 word IRS business purpose.' },
+    businessPurpose: { type: Type.STRING, description: 'What was bought, 3-8 plain words from the receipt only. Never a guessed reason.' },
     mealAttendees: { type: Type.STRING, description: 'Attendee names only if shown on receipt, else "".' },
     contractorName: { type: Type.STRING, description: 'Payee name if Contract Labor, else "".' },
     lineItemsSummary: { type: Type.STRING, description: 'Brief item summary (<100 chars).' },

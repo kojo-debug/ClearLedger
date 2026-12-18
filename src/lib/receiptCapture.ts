@@ -275,9 +275,11 @@ function buildSmartBusinessPurpose(
   const trimmed = (rawPurpose || '').trim();
   if (trimmed) return trimmed;
   if (!readableVendor) return '';
+  // A plain description of what was bought, never a guessed reason: this becomes a tax record.
+  if (category === 'Business Meals') return `Meal at ${vendor}`.slice(0, 180);
   const items = (lineItemsSummary || '').trim();
-  if (items) return `${category}: ${items}`.slice(0, 180);
-  return `${category} expense at ${vendor}`.slice(0, 180);
+  if (items) return items.slice(0, 180);
+  return `Purchase at ${vendor}`.slice(0, 180);
 }
 
 /**
