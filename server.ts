@@ -71,7 +71,7 @@ const SERVER_PLAN_CATALOG: Record<
       ocrLimit: 250,
     },
     annual: {
-      amountCents: 7788,
+      amountCents: 6900,
       interval: 'year',
       label: 'KepThat Solo Pro (Annual)',
       ocrLimit: 250,
@@ -547,7 +547,8 @@ function classifyStripeSubscription(sub: {
   }
   if (interval === 'year') {
     if (unitAmount >= 19188) return { planTier: 'business', billingCycle: 'annual', status };
-    if (unitAmount >= 7788) return { planTier: 'solo_pro', billingCycle: 'annual', status };
+    // $69 is the yearly Solo Pro price from Dec 2026; earlier yearly subscribers pay $77.88.
+    if (unitAmount >= 6900) return { planTier: 'solo_pro', billingCycle: 'annual', status };
     return { planTier: 'starter', billingCycle: 'annual', status };
   }
   if (unitAmount >= 1999) return { planTier: 'business', billingCycle: 'monthly', status };

@@ -123,7 +123,7 @@ function KepThatApp() {
   const [isSeeding, setIsSeeding] = useState(false);
 
   const [stripeConfigured, setStripeConfigured] = useState(false);
-  const [landingBillingCycle, setLandingBillingCycle] = useState<BillingCycle>('monthly');
+  const [landingBillingCycle, setLandingBillingCycle] = useState<BillingCycle>('annual');
   const [isBusyPlanId, setIsBusyPlanId] = useState<PlanTier | null>(null);
   const [billingNotice, setBillingNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
 

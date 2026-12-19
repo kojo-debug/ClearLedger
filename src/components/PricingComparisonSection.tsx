@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { KEPTHAT_PLANS, getPlanDisplayPrice, type KepThatPlan } from '../lib/pricingPlans';
+import { KEPTHAT_PLANS, RETIRED_PLANS, getPlanDisplayPrice, type KepThatPlan } from '../lib/pricingPlans';
 import type { BillingCycle, PlanTier } from '../types/receipt';
 
 interface PricingComparisonSectionProps {
@@ -42,26 +42,29 @@ export function PricingComparisonSection({
     );
   };
 
+  // Two plans are sold. Someone still on a retired plan also sees theirs, marked as their plan.
+  const plans = [...KEPTHAT_PLANS, ...RETIRED_PLANS.filter((p) => p.id === currentPlanTier)];
+
   return (
     <div className="space-y-8">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
         <div className="max-w-2xl space-y-2">
           <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-ink [text-wrap:balance]">
-            Free for 12 scans a month. $7.99 when you need more.
+            Free for 12 scans a month. $69 a year when you need more.
           </h2>
           <p className="text-[15px] leading-relaxed text-ink-soft [text-wrap:pretty]">
-            Solo Pro gives you 250 scans a month and one file with every receipt photo for your accountant.
+            Solo Pro gives you 250 scans a month, one file with every receipt photo for your accountant, and a full backup. Or pay $7.99 month to month.
           </p>
         </div>
 
         <div role="radiogroup" aria-label="Billing" className="inline-flex items-center gap-1 p-1 rounded-xl bg-rule/60 self-start shrink-0">
+          {cycleButton('annual', 'Yearly, save 28%')}
           {cycleButton('monthly', 'Monthly')}
-          {cycleButton('annual', 'Yearly, save 19%')}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-stretch">
-        {KEPTHAT_PLANS.map((plan) => {
+      <div className={`grid grid-cols-1 gap-5 items-stretch ${plans.length > 2 ? 'lg:grid-cols-3' : 'md:grid-cols-2 max-w-4xl'}`}>
+        {plans.map((plan) => {
           const price = getPlanDisplayPrice(plan, billingCycle);
           const isCurrent = currentPlanTier === plan.id;
           const isBusy = isBusyPlanId === plan.id;
@@ -92,17 +95,26 @@ export function PricingComparisonSection({
                 </div>
 
                 <div className="pb-4 border-b border-rule">
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="amount-wide text-3xl text-ink">${price.toFixed(price === 0 ? 0 : 2)}</span>
-                    <span className="text-[14px] text-muted">a month</span>
-                  </div>
-                  <p className="text-[13px] mt-1 text-muted figures">
-                    {plan.id === 'starter'
-                      ? 'Free for good. No card needed.'
-                      : billingCycle === 'annual'
-                        ? `$${plan.annualTotal.toFixed(2)} billed once a year`
-                        : `Or $${plan.annualMonthlyEquivalent.toFixed(2)} a month, billed yearly`}
-                  </p>
+                  {(() => {
+                    const yearly = billingCycle === 'annual' && plan.id !== 'starter';
+                    // Whole dollars show without cents: $69, $0. Others keep them: $7.99.
+                    const money = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
+                    return (
+                      <>
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="amount-wide text-3xl text-ink">{money(yearly ? plan.annualTotal : price)}</span>
+                          <span className="text-[14px] text-muted">{yearly ? 'a year' : 'a month'}</span>
+                        </div>
+                        <p className="text-[13px] mt-1 text-muted figures">
+                          {plan.id === 'starter'
+                            ? 'Free for good. No card needed.'
+                            : yearly
+                              ? `Works out to ${money(plan.annualMonthlyEquivalent)} a month`
+                              : `Or ${money(plan.annualTotal)} a year, billed once`}
+                        </p>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <ul className="space-y-2.5">

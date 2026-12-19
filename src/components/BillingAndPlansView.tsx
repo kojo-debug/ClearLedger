@@ -28,7 +28,8 @@ export function BillingAndPlansView({
   onDismissNotice,
 }: BillingAndPlansViewProps) {
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(
-    profile?.billingCycle === 'annual' ? 'annual' : 'monthly'
+    // Yearly is shown first, except to someone already paying monthly for a plan.
+    profile?.billingCycle === 'monthly' && profile?.planTier && profile.planTier !== 'starter' ? 'monthly' : 'annual'
   );
 
   const activeTier: PlanTier = profile?.planTier || 'starter';

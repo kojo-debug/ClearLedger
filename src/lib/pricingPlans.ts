@@ -39,8 +39,9 @@ export const KEPTHAT_PLANS: KepThatPlan[] = [
     name: 'Solo Pro',
     audience: 'For 1099 contractors, consultants and sole proprietors',
     monthlyPrice: 7.99,
-    annualMonthlyEquivalent: 6.49,
-    annualTotal: 77.88,
+    // $69 a year: a round number that saves $26.88 (28%) on twelve monthly payments.
+    annualMonthlyEquivalent: 5.75,
+    annualTotal: 69,
     ocrLimitPerMonth: 250,
     recommended: true,
     annualSavingsVsAvgCompetitor: 144,
@@ -50,8 +51,16 @@ export const KEPTHAT_PLANS: KepThatPlan[] = [
       'Send your accountant one file with every receipt photo',
       'Every Schedule C line covered, plus a list of contractors you paid $2,000 or more',
       'Equipment rules, hotel bill splitting and duplicate alerts',
+      'A full backup of your year and month by month spreadsheets',
     ],
   },
+];
+
+/**
+ * Business & CPA is no longer sold (Dec 2026): new customers choose between Starter and Solo Pro.
+ * It stays defined so anyone already paying for it keeps their 1,000 scans and sees their plan.
+ */
+export const RETIRED_PLANS: KepThatPlan[] = [
   {
     id: 'business',
     name: 'Business & CPA',
@@ -89,7 +98,7 @@ export const COMPETITOR_BENCHMARKS: CompetitorBenchmark[] = [
     name: 'KepThat',
     tierLabel: 'Solo Pro / Business & CPA',
     monthlyPrice: 7.99,
-    annualEquivalentMonthly: 6.49,
+    annualEquivalentMonthly: 5.75,
     monthlyScanLimit: '250 / mo (1,000 on Business)',
     scheduleCExports: 'Schedule C CSV, JSON & CPA Image Package',
     seatInfo: '1 user account',
@@ -154,7 +163,7 @@ export const COMPETITOR_BENCHMARKS: CompetitorBenchmark[] = [
 ];
 
 export function getPlanById(tier?: PlanTier | string): KepThatPlan {
-  const found = KEPTHAT_PLANS.find((p) => p.id === tier);
+  const found = [...KEPTHAT_PLANS, ...RETIRED_PLANS].find((p) => p.id === tier);
   return found ?? KEPTHAT_PLANS[0];
 }
 
@@ -175,8 +184,8 @@ export type PaidFeature = 'cpa_package' | 'summary_csv' | 'json_backup';
 
 const FEATURE_MIN_TIER: Record<PaidFeature, PlanTier> = {
   cpa_package: 'solo_pro',
-  summary_csv: 'business',
-  json_backup: 'business',
+  summary_csv: 'solo_pro',
+  json_backup: 'solo_pro',
 };
 
 const TIER_RANK: Record<PlanTier, number> = { starter: 0, solo_pro: 1, business: 2 };
